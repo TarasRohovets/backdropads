@@ -3,8 +3,9 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Check, ChevronDown, ChevronUp, Clock, Download, ExternalLink, Loader2, Play } from "lucide-react";
+import { AlertCircle, Check, ChevronDown, ChevronUp, Clock, ExternalLink, Loader2, Play } from "lucide-react";
 import { FlowsApi } from "@/api/flows.api";
+import { DownloadButton } from "@/components/shared/DownloadButton";
 import { placementLabel, platformMeta, seedImage } from "@/lib/taxonomy";
 import type { FlowBatch, FlowNode, FlowRun, FlowRunStep, OutputStepData } from "@/lib/flows";
 import type { Placement, Platform } from "@/models";
@@ -25,6 +26,8 @@ interface Tile {
   seed: string | null;
   generationId: string;
   label: string;
+  /** The downloaded file's name (the card's title). */
+  name: string;
   video: boolean;
 }
 
@@ -45,6 +48,7 @@ function tilesOf(run: FlowRun | null | undefined, nodes: FlowNode[], prefix: str
         seed: step.resultSeeds?.[i] ?? null,
         generationId: step.generationId,
         label: data ? (data.platform && data.placement ? targetLabel(data).split(" · ")[0] : data.ratio) : "",
+        name: `${data?.title || "flow ad"}${count > 1 ? ` ${i + 1}` : ""}`,
         video: data?.mode === "video" || (!!url && isVideoFile(url)),
       });
     }
@@ -79,12 +83,8 @@ function ResultTile({ tile }: { tile: Tile }) {
         <Link href={`/generations/${tile.generationId}`} className="flex h-7 flex-1 items-center justify-center gap-1 rounded-full bg-primary text-[11px] font-bold text-primary-foreground">
           <ExternalLink className="h-3 w-3" /> Open
         </Link>
-        {tile.url && (
-          <a href={tile.url} download target="_blank" rel="noreferrer" aria-label="Download" title="Download"
-            className="flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-foreground">
-            <Download className="h-3.5 w-3.5" />
-          </a>
-        )}
+        <DownloadButton url={tile.url} name={tile.name} video={tile.video}
+          className="h-7 w-7 bg-background/90 text-foreground hover:bg-background" />
       </div>
     </div>
   );
@@ -118,7 +118,6 @@ export function FlowResults({
       const latest = await FlowsApi.getBatch(flowId);
       if (latest && latest.id === batch?.id) {
         if (latest.status !== "running") {
-          qc.invalidateQueries({ queryKey: ["wallet"] });
           qc.invalidateQueries({ queryKey: ["system"] });
         }
         onBatchChange(latest);

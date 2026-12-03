@@ -41,6 +41,8 @@ public class ImprovePromptRequest
     public bool HasProductPhoto { get; set; }
     /// <summary>"primary", a bk_ id, or "none".</summary>
     public string? BrandKitId { get; set; }
+    /// <summary>Text on the image (false = none); "no text" in the idea also turns it off.</summary>
+    public bool? TextOnImage { get; set; }
     /// <summary>The Claude model to write with (Opus or Fable when picked); null = the standard one.</summary>
     public string? TextModel { get; set; }
 }
@@ -238,7 +240,8 @@ public static class PromptEndpoints
                 idea, mode, Short(request.AspectRatio, 8), Short(request.Platform, 20), model,
                 request.DurationSeconds is > 0 and <= 120 ? request.DurationSeconds : null,
                 Short(request.ProductName, 120), request.HasProductPhoto,
-                Short(kit?.BrandName, 80), kit?.Colors, Short(kit?.Tone, 120)), ticket!.Model.Id, ct);
+                Short(kit?.BrandName, 80), kit?.Colors, Short(kit?.Tone, 120),
+                !AdText.WantsNoText(idea) && (request.TextOnImage == true || (request.TextOnImage is null && AdText.WantsText(idea)))), ticket!.Model.Id, ct);
             }
             catch (OperationCanceledException)
             {

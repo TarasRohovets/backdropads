@@ -3,11 +3,13 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Anthropic.Exceptions;
 using Anthropic.Models.Beta.Messages;
+using BackdropAds.Api.Domain;
 
 namespace BackdropAds.Api.Services;
 
-/// <summary>One image (or video) the user asked for: a short name, the prompt for the model, and which attached photo it builds on (1-based).</summary>
-public sealed record ComposedItem(string Title, string Prompt, int? Photo = null);
+/// <summary>One image (or video) the user asked for: a short name, the prompt for the model, which attached photo it
+/// builds on (1-based), and which earlier output's image it starts from (1-based; it waits for that one).</summary>
+public sealed record ComposedItem(string Title, string Prompt, int? Photo = null, int? From = null);
 
 /// <summary>The plan for a flow: its name, image or video, the size, and one item per output.</summary>
 public sealed record ComposedFlow(string Name, string Mode, string Ratio, List<ComposedItem> Items, bool ByAi, string? Model = null, decimal CostUsd = 0);
@@ -40,7 +42,8 @@ public partial class FlowComposer(ClaudeText claude, ILogger<FlowComposer> logge
         "composition, light, colour, mood, camera, style. For video: a timed shot list (\"0-2s: …\") whose first 2 seconds stop " +
         "the scroll, the camera movement, and an \"Audio:\" line.\n" +
         "- 50 to 120 words, in English (quote any words meant to appear in the ad in the user's language).\n" +
-        "- The app adds the headline and button itself: no slogans or prices in the scene; say where clean space for the headline is.\n" +
+        "- No text on the images unless the request says \"Text on the image: a headline\": then the app adds it, so say where clean " +
+        "space is left for it. Otherwise say no text is added (text printed on the product stays). Never put slogans or prices in the scene yourself.\n" +
         "- Never invent facts: no prices, discounts, deadlines, numbers, reviews or claims the user did not give. A discount the " +
         "user names may be shown as text, quoted exactly.\n" +
         "- If the user says there is a product photo, the product comes from it: describe how it is staged and say to keep it " +
@@ -50,14 +53,20 @@ public partial class FlowComposer(ClaudeText claude, ILogger<FlowComposer> logge
         "unless they say otherwise, and write each prompt as a concrete edit of that photo: what stays exactly (the product, its " +
         "shape, label and colours) and what changes (background, setting, light, props, mood). Look at each photo and name what is " +
         "in it, so the edit fits that photo.\n" +
+        "- Outputs that build on another output: when the user wants some outputs made from an image you make first (\"make " +
+        "image 1, then use it for 2 and 3\", \"the same model in other poses\", \"then a close-up of that\", \"continue from the " +
+        "first one\"), set \"from\" on each of those to the number of the output they start from (1 = the first item). It must " +
+        "be an earlier item, and it runs first. Write their prompt as what to make from that image: what stays exactly (the same " +
+        "person, product, outfit, setting, style) and what changes (pose, angle, framing, moment). \"Photo N\" means an attached " +
+        "photo when the user attached photos; when nothing is attached, \"photo/image N\" means output N. Only for images, never videos.\n" +
         "- No real people's names or likenesses, no other brands' names or logos.\n" +
         "- If a target model is named, write each prompt the way that model follows best (its strengths, how it reads text and references).\n" +
         "- title: 2 to 5 words naming that output. name: 2 to 5 words naming the whole batch (usually the product).\n\n" +
         "Answer with JSON only, no other text: " +
-        "{\"name\": string, \"mode\": \"image\" | \"video\", \"ratio\": string, \"items\": [{\"title\": string, \"prompt\": string, \"photo\"?: number}]}";
+        "{\"name\": string, \"mode\": \"image\" | \"video\", \"ratio\": string, \"items\": [{\"title\": string, \"prompt\": string, \"photo\"?: number, \"from\"?: number}]}";
 
     private sealed record Answer(string? Name, string? Mode, string? Ratio, List<AnswerItem>? Items);
-    private sealed record AnswerItem(string? Title, string? Prompt, int? Photo);
+    private sealed record AnswerItem(string? Title, string? Prompt, int? Photo, int? From);
 
     /// <summary>Plans the flow with `model` (the app's text model when null); falls back to the standard model, then to splitting by hand.</summary>
     /// <param name="forcedMode">"image" or "video" when the user already chose; null = decide from the message.</param>
@@ -93,7 +102,12 @@ public partial class FlowComposer(ClaudeText claude, ILogger<FlowComposer> logge
     /// <summary>The user chose image or video: keep to it (prompts keep their wording; the size follows the kind).</summary>
     private static ComposedFlow Forced(ComposedFlow plan, string? mode) =>
         mode is not ("image" or "video") || plan.Mode == mode ? plan
-            : plan with { Mode = mode, Ratio = mode == "video" ? "9:16" : "4:5", Items = plan.Items.Take(mode == "video" ? MaxVideos : MaxImages).ToList() };
+            : plan with
+            {
+                Mode = mode, Ratio = mode == "video" ? "9:16" : "4:5",
+                // Videos can't feed other cards: they stand alone.
+                Items = plan.Items.Take(mode == "video" ? MaxVideos : MaxImages).Select(i => mode == "video" ? i with { From = null } : i).ToList(),
+            };
 
     private async Task<(ComposedFlow? Plan, decimal Cost)> AskAsync(string message, int photoCount, IReadOnlyList<(byte[] Bytes, string MimeType)> photos,
         string? brandName, string model, CancellationToken ct, string? forcedMode, string? targetModelName)
@@ -107,6 +121,7 @@ public partial class FlowComposer(ClaudeText claude, ILogger<FlowComposer> logge
         if (!string.IsNullOrWhiteSpace(brandName)) text.AppendLine($"Brand: {brandName.Trim()}");
         if (forcedMode is "image" or "video") text.AppendLine($"Kind: {forcedMode}s only.");
         if (!string.IsNullOrWhiteSpace(targetModelName)) text.AppendLine($"Target model: {targetModelName.Trim()}");
+        text.AppendLine(AdText.WantsText(message) ? "Text on the image: a headline, added by the app. Say where clean space is left for it." : "Text on the image: none. Say in the prompt that no text is added to the image (no headline, words, captions, price tags or watermarks; text already printed on the product stays as it is), and leave no space for a headline.");
 
         var response = await claude.Client.Beta.Messages.Create(new MessageCreateParams
         {
@@ -135,7 +150,9 @@ public partial class FlowComposer(ClaudeText claude, ILogger<FlowComposer> logge
             .Where(i => !string.IsNullOrWhiteSpace(i.Prompt))
             .Take(mode == "video" ? MaxVideos : MaxImages)
             .Select((i, n) => new ComposedItem(Clip(i.Title, 60) is { Length: > 0 } t ? t : $"Ad {n + 1}", Clip(i.Prompt, 2000)!,
-                photoCount == 0 ? null : i.Photo is >= 1 && i.Photo <= photoCount ? i.Photo : n % photoCount + 1))
+                photoCount == 0 ? null : i.Photo is >= 1 && i.Photo <= photoCount ? i.Photo : n % photoCount + 1,
+                // Starts from an earlier output's image (images only; a later or its own number is ignored).
+                mode == "image" && i.From is >= 1 && i.From <= n ? i.From : null))
             .ToList();
         if (items.Count == 0) return (null, cost);
         var ratio = Ratios.Contains(parsed!.Ratio) && !(mode == "video" && parsed.Ratio is "4:5" or "2:3") ? parsed.Ratio! : mode == "video" ? "9:16" : "4:5";
@@ -210,8 +227,8 @@ public partial class FlowComposer(ClaudeText claude, ILogger<FlowComposer> logge
         {
             var idea = i < parts.Count && parts.Count > 1 ? parts[i] : null;
             var what = string.Join(", ", new[] { shared, idea ?? angles[i % angles.Length] }.Where(s => !string.IsNullOrWhiteSpace(s)));
-            var prompt = (video ? $"Short vertical video ad: {what}. 0-2s: an eye-catching moving opening shot; then a slow push-in on the product; final shot holds with space for the headline. Audio: upbeat music, subtle sound effects."
-                                : $"Ad photograph: {what}. Clear space in the top third for a headline. Soft directional light, natural shadows, editorial product photography.")
+            var prompt = (video ? $"Short vertical video ad: {what}. 0-2s: an eye-catching moving opening shot; then a slow push-in on the product; final shot holds{(AdText.WantsText(message) ? " with space for the headline" : "")}. Audio: upbeat music, subtle sound effects."
+                                : $"Ad photograph: {what}. {(AdText.WantsText(message) ? "Clear space in the top third for a headline" : AdText.NoTextRule)}. Soft directional light, natural shadows, editorial product photography.")
                          + (hasPhoto ? " Keep the product exactly as in the attached photo, same shape, label and colours." : "");
             items.Add(new ComposedItem(TitleFrom(idea ?? (photoCount > 1 ? $"Photo {i % photoCount + 1}" : $"{(video ? "Video" : "Image")} {i + 1}")), prompt,
                 photoCount == 0 ? null : i % photoCount + 1));

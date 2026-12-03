@@ -12,7 +12,7 @@ public sealed record ModelProbe(
     string Id,
     string Label,
     string Kind,          // image | video | edit | voice | text
-    string Provider,      // OpenAI | Google | Anthropic | fal | BytePlus | Kling
+    string Provider,      // OpenAI | Google | Anthropic | BytePlus
     string ProviderModelId,
     bool InAutoChain);
 
@@ -43,35 +43,43 @@ public class ModelHealthService(
     private string Cfg(string key, string fallback) => configuration[key] is { Length: > 0 } v ? v : fallback;
     private bool Has(string key) => !string.IsNullOrWhiteSpace(configuration[key]);
 
+    /// <summary>Whether the API key a provider needs is set right now (the same test CheckAsync makes).</summary>
+    public bool KeySet(string provider) => provider switch
+    {
+        "OpenAI" => Has("AI:OpenAI:ApiKey"),
+        "Google" => Has("AI:Google:ApiKey"),
+        "Anthropic" => claude.HasKey,
+        "BytePlus" => Has("AI:Seedance:ApiKey"),
+        _ => true,
+    };
+
+    /// <summary>
+    /// True when a provider key was added or removed since the report was made (it says "No API key" for a provider
+    /// that has one now, or the other way round): the saved report no longer tells the truth and should be re-run.
+    /// </summary>
+    public bool KeysChangedSince(ModelCheckReport report) =>
+        report.Results.Any(r => (r.Status == "notConfigured") == KeySet(r.Provider));
+
     /// <summary>Every model the app is configured to call (the catalog plus the edit and voice models).</summary>
     public List<ModelProbe> Probes()
     {
         var auto = new HashSet<string>(
-            new[] { "AI:ImageProviderChain", "AI:VideoProviderChain", "AI:UgcVideoProviderChain", "AI:ImageEditProviderChain" }
+            new[] { "AI:ImageProviderChain", "AI:VideoProviderChain", "AI:ImageEditProviderChain" }
                 .SelectMany(k => configuration.GetSection(k).Get<string[]>() ?? []),
             StringComparer.OrdinalIgnoreCase);
         ModelProbe P(string id, string label, string kind, string provider, string modelId) =>
             new(id, label, kind, provider, modelId, auto.Contains(id));
-        string Fal(string id, string app) => Cfg($"AI:Fal:Apps:{id}", app);
         string Name(string id) => ModelCatalog.DisplayName(configuration, id);
 
         return
         [
             P("gpt-image-flare", Name("gpt-image-flare"), "image", "OpenAI", Cfg("AI:OpenAI:FlareModel", ModelDefaults.OpenAiFlare)),
-            P("gpt-image-sunburst", Name("gpt-image-sunburst"), "image", "OpenAI", Cfg("AI:OpenAI:SunburstModel", ModelDefaults.OpenAiSunburst)),
             P("nano-banana", Name("nano-banana"), "image", "Google", Cfg("AI:Google:ImageModel", ModelDefaults.GoogleImage)),
             P("nano-banana-pro", Name("nano-banana-pro"), "image", "Google", Cfg("AI:Google:ImageProModel", ModelDefaults.GoogleImagePro)),
-            P("seedream", Name("seedream"), "image", "fal", Fal("seedream", ModelDefaults.FalSeedream)),
-            P("seedream-flash", Name("seedream-flash"), "image", "fal", Fal("seedream-flash", ModelDefaults.FalSeedreamFlash)),
-            P("flux", Name("flux"), "image", "fal", Fal("flux", ModelDefaults.FalFlux)),
             P("gpt-image-edit", "GPT Image edit", "edit", "OpenAI", Cfg("AI:OpenAI:EditModel", ModelDefaults.OpenAiEdit)),
+            P("gemini-omni-flash", Name("gemini-omni-flash"), "video", "Google", Cfg("AI:Google:VideoModel", ModelDefaults.GoogleVideo)),
             P("seedance", Name("seedance"), "video", "BytePlus", Cfg("AI:Seedance:Model", ModelDefaults.Seedance)),
             P("seedance-flash", Name("seedance-flash"), "video", "BytePlus", Cfg("AI:Seedance:FlashModel", ModelDefaults.SeedanceFlash)),
-            P("gemini-omni-flash", Name("gemini-omni-flash"), "video", "Google", Cfg("AI:Google:VideoModel", ModelDefaults.GoogleVideo)),
-            P("kling", Name("kling"), "video", "Kling", Cfg("AI:Kling:Model", ModelDefaults.Kling)),
-            P("wan", Name("wan"), "video", "fal", Fal("wan", ModelDefaults.FalWan)),
-            P("omnihuman", Name("omnihuman"), "video", "fal", Fal("omnihuman", ModelDefaults.FalOmniHuman)),
-            P("tts", "Voiceover (TTS)", "voice", "OpenAI", Cfg("AI:OpenAI:TtsModel", ModelDefaults.OpenAiTts)),
             P("document-reader", "Document reader (Claude)", "text", "Anthropic", claude.Model),
         ];
     }
@@ -144,19 +152,10 @@ public class ModelHealthService(
                     catch (AnthropicApiException ex) { return R("error", $"Provider answered {(int)ex.StatusCode}"); }
                     catch (AnthropicIOException ex) { return R("error", $"Provider unreachable: {ex.Message}"); }
 
-                case "fal":
-                    if (!Has("AI:Fal:ApiKey")) return R("notConfigured", "FAL_API_KEY is not set");
-                    return await FalAsync(R, p.ProviderModelId, ct);
-
                 case "BytePlus":
                     return Has("AI:Seedance:ApiKey")
                         ? R("unverified", "BytePlus has no model lookup — check our usage numbers and the ModelArk changelog")
                         : R("notConfigured", "SEEDANCE_API_KEY is not set");
-
-                case "Kling":
-                    return Has("AI:Kling:ApiKey") || (Has("AI:Kling:AccessKey") && Has("AI:Kling:SecretKey"))
-                        ? R("unverified", "Kling has no model lookup — check our usage numbers and Kling's changelog")
-                        : R("notConfigured", "KLING_ACCESS_KEY / KLING_SECRET_KEY are not set");
             }
             return R("unverified", "No check for this provider");
         }
@@ -186,27 +185,6 @@ public class ModelHealthService(
             HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => r("error", $"API key rejected ({(int)response.StatusCode})"),
             _ => r("error", $"Provider answered {(int)response.StatusCode}"),
         };
-    }
-
-    /// <summary>fal model search: https://api.fal.ai/v1/models?endpoint_id=… → metadata.status active | deprecated.</summary>
-    private async Task<ModelCheckResult> FalAsync(Func<string, string, ModelCheckResult> r, string app, CancellationToken ct)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.fal.ai/v1/models?endpoint_id={Uri.EscapeDataString(app)}");
-        request.Headers.TryAddWithoutValidation("Authorization", $"Key {configuration["AI:Fal:ApiKey"]}");
-        using var response = await Client().SendAsync(request, ct);
-        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-            return r("error", $"API key rejected ({(int)response.StatusCode})");
-        if (!response.IsSuccessStatusCode) return r("error", $"fal answered {(int)response.StatusCode}");
-
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-        var model = doc.RootElement.TryGetProperty("models", out var models)
-            ? models.EnumerateArray().FirstOrDefault(m => m.TryGetProperty("endpoint_id", out var e) && e.GetString() == app)
-            : default;
-        if (model.ValueKind != JsonValueKind.Object) return r("unavailable", "fal doesn't list this endpoint any more");
-        var status = model.TryGetProperty("metadata", out var meta) && meta.TryGetProperty("status", out var s) ? s.GetString() : null;
-        return status == "deprecated"
-            ? r("unavailable", "fal marks this endpoint as deprecated")
-            : r("available", "Active on fal");
     }
 }
 
@@ -238,12 +216,22 @@ public class ModelCheckJob(IServiceScopeFactory scopes, DbContext db, ILogger<Mo
         if (!await conn.ExecuteScalarAsync<bool>("SELECT pg_try_advisory_lock(@LockKey)", new { LockKey })) return;
         try
         {
+            using var scope = scopes.CreateScope();
+            var health = scope.ServiceProvider.GetRequiredService<ModelHealthService>();
             var last = await conn.ExecuteScalarAsync<DateTimeOffset?>(
                 "SELECT max(checked_at) FROM backdropads.model_checks WHERE trigger = 'weekly'");
-            if (last is { } at && DateTimeOffset.UtcNow - at < Interval) return;
-
-            using var scope = scopes.CreateScope();
-            await scope.ServiceProvider.GetRequiredService<ModelHealthService>().RunAsync("weekly", ct);
+            if (last is null || DateTimeOffset.UtcNow - last.Value >= Interval)
+            {
+                await health.RunAsync("weekly", ct);
+                return;
+            }
+            // A key was added or removed in the app settings (the app restarts for that, and this runs a minute later):
+            // check again so Settings → System doesn't keep showing "No API key". Free metadata calls only.
+            if (await health.LatestAsync(ct) is { } latest && health.KeysChangedSince(latest))
+            {
+                logger.LogInformation("Provider keys changed since the last model check; checking again.");
+                await health.RunAsync("keys changed", ct);
+            }
         }
         finally
         {

@@ -1,4 +1,5 @@
 using BackdropAds.Api.Domain;
+using BackdropAds.Api.Services;
 using BackdropAds.Api.Services.Providers;
 
 namespace BackdropAds.Api.Endpoints;
@@ -40,6 +41,9 @@ public static class CatalogEndpoints
                 // Pre-selected in the composer and new flow outputs (AI:DefaultModels).
                 defaultModels = new { image = ModelCatalog.DefaultImageModel, video = ModelCatalog.DefaultVideoModel },
                 editCostUsd = ModelCatalog.EditCostUsd,
+                // Estimated Claude cost of one "Analyze image" and one "Ad copy" request, by what is shown to it.
+                analysisCostUsd = new { image = MediaAnalyzer.EstimatedCostUsd("image"), video = MediaAnalyzer.EstimatedCostUsd("video") },
+                adCopyCostUsd = new { image = CaptionWriter.EstimatedCostUsd("image"), video = CaptionWriter.EstimatedCostUsd("video") },
                 // Demo mode: nothing is sent to a provider and results are placeholders.
                 mockMode = mock,
             });

@@ -86,7 +86,9 @@ public static class GenerationEndpoints
                 TemplateId = request.TemplateId,
                 ConceptCount = conceptCount,
                 Quality = quality,
-                StyleId = model.Id == "omnihuman" ? request.StyleId ?? "ugc" : request.StyleId,
+                StyleId = request.StyleId,
+                SourceAdId = !string.IsNullOrWhiteSpace(request.SourceAdId) && store.GetAd(request.SourceAdId, userContext.WorkspaceId) is not null
+                    ? request.SourceAdId : null,
                 Model = model.Id,
                 DurationSeconds = isVideo ? duration : null,
                 EstimatedCostUsd = ModelCatalog.CostUsd(model, quality, duration, conceptCount),
@@ -135,7 +137,7 @@ public static class GenerationEndpoints
             if (guard is not null) return guard;
 
             var media = await editor.EditAsync(
-                new EditSpec(source.MediaUrl, source.ImageSeed, request.Instruction.Trim(), source.AspectRatio),
+                new EditSpec(source.MediaUrl, source.ImageSeed, ImageChat.EditFor(request.Instruction, request.Instruction), source.AspectRatio),
                 cancellationToken);
             if (media.IsFallback)
                 return Results.Json(new { error = "No image-edit model is responding right now. Check your API keys in Settings." },
@@ -162,8 +164,100 @@ public static class GenerationEndpoints
                 EditInstruction = request.Instruction.Trim(),
             };
             generation.Concepts.Add(version);
+            store.EnsureAds(generation, DateTimeOffset.UtcNow); // the edit is a new ad, made from the original
 
             return Results.Created($"/api/generations/{generation.Id}", version);
+        });
+
+        // The chat under one image: AI looks at it and writes the edit (or asks first, only when it really can't tell),
+        // then the edit runs straight away → a new version. A question costs only the Claude call; an edit costs one image edit.
+        group.MapPost("/{id}/concepts/{conceptId}/chat", async (string id, string conceptId, ImageChatRequest request,
+            HttpContext http, AppStore store, IUserContext userContext, RateLimitService limits, AiTextGate gate,
+            ImageChat chat, ImageEditRouter editor, MediaStore mediaStore, CancellationToken ct) =>
+        {
+            var message = request.Message?.Trim() ?? "";
+            if (message.Length < 2) return Results.BadRequest(new { error = "Say what to change." });
+            if (message.Length > TextLimits.Instruction)
+                return Results.BadRequest(new { error = $"Keep it under {TextLimits.Instruction} characters." });
+
+            var generation = store.GetGeneration(id, userContext.WorkspaceId);
+            if (generation is null) return Results.NotFound(new { error = $"Generation '{id}' not found." });
+            if (generation.CreativeType == CreativeType.Video)
+                return Results.BadRequest(new { error = "The chat edits images. Regenerate video instead." });
+            var source = generation.Concepts.FirstOrDefault(c => c.Id == conceptId);
+            if (source is null) return Results.NotFound(new { error = $"Concept '{conceptId}' not found." });
+            var user = store.GetUser(userContext.UserId);
+            if (user is null) return Results.Unauthorized();
+
+            var thread = ImageChat.RootOf(generation, source);
+            var history = generation.Chat.Where(t => t.ThreadId == thread).ToList();
+            var (ticket, refusal) = await gate.OpenAsync(user, request.TextModel);
+            if (refusal is not null) return refusal;
+            ImageChatAnswer answer;
+            try
+            {
+                var image = await chat.ReadAsync(mediaStore, source.MediaUrl, ct);
+                var about = $"{generation.Brief.ProductName} · {generation.Platform} {source.AspectRatio} · headline next to it: \"{source.Hook}\"";
+                answer = await chat.DecideAsync(message, image, about, history, ticket!.Model.Id, ModelCatalog.EditCostUsd, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                await gate.CancelAsync(ticket!);
+                throw;
+            }
+            var (used, limit) = await gate.CloseAsync(ticket, answer.ByAi, answer.Model, answer.CostUsd);
+            var aiModel = answer.ByAi && answer.Model is not null ? AiPlans.NameOf(answer.Model) : null;
+            object Reply(Concept? made) => new
+            {
+                reply = answer.Reply, options = made is null ? answer.Options : null, concept = made,
+                chat = generation.Chat.Where(t => t.ThreadId == thread), byAi = answer.ByAi, model = aiModel, used, limit,
+            };
+
+            // A question first: nothing is edited.
+            if (answer.Edit is null)
+            {
+                ImageChat.Say(generation.Chat, thread, "user", message);
+                ImageChat.Say(generation.Chat, thread, "assistant", answer.Reply, options: answer.Options);
+                return Results.Ok(Reply(null));
+            }
+
+            var guard = Guards.CheckEdit(http, limits, user);
+            if (guard is not null) return guard;
+            var media = await editor.EditAsync(
+                new EditSpec(source.MediaUrl, source.ImageSeed, ImageChat.EditFor(answer.Edit, message), source.AspectRatio), ct);
+            ImageChat.Say(generation.Chat, thread, "user", message);
+            if (media.IsFallback)
+            {
+                ImageChat.Say(generation.Chat, thread, "assistant", "Image editing is unavailable right now. Check your API keys in Settings, or try again in a bit.");
+                return Results.Json(new { error = "No image-edit model is responding right now. Check your API keys in Settings." },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+            if (media.Provider != "mock") generation.EstimatedCostUsd += ModelCatalog.EditCostUsd;
+
+            var chain = generation.Concepts.Where(c => ImageChat.RootOf(generation, c) == thread).ToList();
+            var version = new Concept
+            {
+                Id = Ids.New("con"),
+                GenerationId = generation.Id,
+                CreativeType = source.CreativeType,
+                AspectRatio = source.AspectRatio,
+                Hook = source.Hook,
+                PrimaryText = source.PrimaryText,
+                CallToAction = source.CallToAction,
+                Score = source.Score,
+                ImageSeed = media.ImageSeed ?? source.ImageSeed,
+                Palette = [.. source.Palette],
+                Slides = source.Slides,
+                Model = media.Model,
+                MediaUrl = media.Url ?? (media.ImageSeed is null ? source.MediaUrl : null),
+                ParentConceptId = source.Id,
+                Version = chain.Max(c => c.Version) + 1,
+                EditInstruction = answer.Edit,
+            };
+            generation.Concepts.Add(version);
+            store.EnsureAds(generation, DateTimeOffset.UtcNow); // the edit is a new ad, made from the original
+            ImageChat.Say(generation.Chat, thread, "assistant", answer.Reply, version.Version);
+            return Results.Ok(Reply(version));
         });
 
         group.MapPost("/{id}/regenerate", (string id, [Microsoft.AspNetCore.Mvc.FromBody] RegenerateRequest? request, HttpContext http, AppStore store,
@@ -236,6 +330,8 @@ public static class GenerationEndpoints
             generation.Concepts.Remove(concept);
             foreach (var child in generation.Concepts.Where(c => c.ParentConceptId == concept.Id))
                 child.ParentConceptId = concept.ParentConceptId;
+            // The image is its ad: deleting one deletes the other.
+            if (concept.AdId is { } adId) store.RemoveAdLinks(adId, userContext.WorkspaceId);
             var generationDeleted = generation.Concepts.Count == 0 && store.RemoveGeneration(id, userContext.WorkspaceId);
             store.Save();
 

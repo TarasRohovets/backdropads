@@ -3,9 +3,9 @@ import type { FlowBatch, FlowDoc, FlowEdge, FlowNode, FlowRun, FlowTemplate, Flo
 
 export interface ComposedFlowResult {
   flow: FlowDoc;
-  /** credits a run costs */
+  /** estimated cost of a run, in USD */
   cost: number;
-  /** why it can't run as is (e.g. video on the free plan); null when it can */
+  /** why it can't run as is (e.g. a model whose key isn't set); null when it can */
   runError: string | null;
   byAi: boolean;
   model: string | null;
@@ -18,6 +18,8 @@ export interface FlowChatResult {
   flow: FlowDoc;
   reply: string;
   changed: boolean;
+  /** AI asked a question: answers to tap */
+  options?: string[] | null;
   version: number | null;
   cost: number;
   byAi: boolean;
@@ -61,7 +63,7 @@ export const FlowsApi = {
     return res.data;
   },
   /** Saved prompts → a new flow, one output card per prompt (nothing runs yet). */
-  fromPrompts: async (body: { groupId?: string; promptIds?: string[]; photoUrl?: string | null }): Promise<ComposedFlowResult> => {
+  fromPrompts: async (body: { groupId?: string; promptIds?: string[]; analysisIds?: string[]; photoUrl?: string | null }): Promise<ComposedFlowResult> => {
     const res = await api.post<ComposedFlowResult>("/flows/from-prompts", body);
     return res.data;
   },

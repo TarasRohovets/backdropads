@@ -40,6 +40,8 @@ export interface Brief {
   documentUrls?: string[];
   requiredText?: string | null;
   prohibitedClaims?: string | null;
+  /** text on the image: true/undefined = a headline, false = none */
+  textOnImage?: boolean | null;
 }
 
 /** Draft returned by a website scan — reviewed by the user before saving. */
@@ -80,7 +82,9 @@ export interface Concept {
   palette: string[];
   video?: ConceptVideo | null;
   slides?: CarouselSlide[] | null;
-  /** which model produced it: "mock", "gpt-image-sunburst", "nano-banana", "seedance", "gemini-omni-flash" */
+  /** the ad this concept is (every finished image or video is one) */
+  adId?: string | null;
+  /** which model produced it: "mock", "gpt-image-flare", "nano-banana", "seedance", "gemini-omni-flash" (older ads may name a retired model) */
   model?: string | null;
   /** real media URL from a provider; null in mock mode (render from imageSeed) */
   mediaUrl?: string | null;
@@ -125,11 +129,29 @@ export interface Generation {
   estimatedCostUsd?: number;
   /** why it (or part of it) failed */
   error?: string | null;
+  /** the ad it was started from with a changed prompt */
+  sourceAdId?: string | null;
   /** a working model to try instead when the picked one failed (catalog id) */
   suggestedModel?: string | null;
   status: AsyncStatus;
   createdAt: string;
   concepts: Concept[];
+  /** the chats under its images: one thread per image (threadId = the first version's concept id) */
+  chat?: ImageChatTurn[];
+}
+
+/** One message in the chat under a single image. */
+export interface ImageChatTurn {
+  id: string;
+  /** generations: the image's first version (concept id); null on ads */
+  threadId?: string | null;
+  role: "user" | "assistant";
+  text: string;
+  /** AI asked before editing: answers to tap */
+  options?: string[] | null;
+  /** the version this turn produced */
+  version?: number | null;
+  createdAt: string;
 }
 
 export interface Ad {
@@ -156,11 +178,25 @@ export interface Ad {
   /** refine history, oldest first; empty until the first refinement */
   versions?: AdVersion[];
   currentVersion?: number;
+  /** the chat under the image */
+  chat?: ImageChatTurn[];
   /** the folder it's saved in, if any */
   folderId?: string | null;
   /** the user's own version label ("v1", "v2"…), shown on the card */
   versionTag?: string | null;
   createdAt: string;
+  // One ad = one generated image or video, made once and never changed.
+  /** the generation it came from (its settings) */
+  generationId?: string | null;
+  conceptId?: string | null;
+  /** the prompt that made it (what was written, or the edit instruction) */
+  prompt?: string | null;
+  /** the ad it was made from (edited, or its prompt changed) */
+  parentAdId?: string | null;
+  /** the model picked when it was made ("auto", "nano-banana-pro"…) */
+  modelPicked?: string | null;
+  quality?: "standard" | "high" | null;
+  durationSeconds?: number | null;
 }
 
 export type FolderColor = "violet" | "pink" | "lime" | "sky" | "honey" | "mint";
@@ -266,9 +302,9 @@ export interface AiModel {
   durations: number[];
   defaultDuration: number;
   tags: string[];
-  /** e.g. OmniHuman animates an attached photo */
+  /** the model can't run without an attached photo (none on the menu today) */
   needsImage: boolean;
-  /** uses attached photos (Gemini / OpenAI image models, photo-to-video avatars) */
+  /** uses attached photos (the Gemini / OpenAI image models; Seedance and Gemini Omni take them as video references) */
   acceptsImages?: boolean;
   /** false = its API key isn't set (Settings → System shows which one) */
   configured?: boolean;
@@ -299,6 +335,10 @@ export interface Catalog {
   defaultModels: { image: string; video: string };
   /** estimated provider cost of one image edit (refine, flow step) */
   editCostUsd: number;
+  /** estimated cost of Analyze image, per picture / per clip */
+  analysisCostUsd?: { image: number; video: number };
+  /** estimated cost of Ad copy, per picture / per clip */
+  adCopyCostUsd?: { image: number; video: number };
   /** demo mode: nothing is sent to a provider and results are placeholders */
   mockMode: boolean;
 }

@@ -13,7 +13,6 @@ import {
   ArrowLeft,
   ChevronDown,
   Copy,
-  Download,
   Flame,
   Loader2,
   PenLine,
@@ -21,6 +20,7 @@ import {
   Save,
   Sparkles,
   Trash2,
+  Type,
 } from "lucide-react";
 import type { Concept, Generation } from "@/models";
 import { GenerationsApi } from "@/api/generations.api";
@@ -29,7 +29,9 @@ import { apiError } from "@/api/client";
 import { placementLabel, platformMeta } from "@/lib/taxonomy";
 import { CreativePreview } from "@/components/creative/CreativePreview";
 import { DeleteCreationDialog, type CreationRef } from "@/components/shared/DeleteCreationDialog";
-import { RefineBox, VersionStrip } from "@/components/creative/RefineBox";
+import { DownloadButton } from "@/components/shared/DownloadButton";
+import { VersionStrip } from "@/components/creative/RefineBox";
+import { ImageChatBox } from "@/components/creative/ImageChatBox";
 import { PlatformChip } from "@/components/shared/PlatformChip";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -153,15 +155,17 @@ function ConceptCard({ versions, generation, index }: { versions: Concept[]; gen
   useEffect(() => setCurrent(latest.version ?? 1), [latest.id, latest.version]);
   const concept = versions.find((v) => (v.version ?? 1) === current) ?? latest;
 
-  const refine = useMutation({
-    mutationFn: (instruction: string) => GenerationsApi.refineConcept(generation.id, concept.id, instruction),
-    onSuccess: (next) => {
-      qc.invalidateQueries({ queryKey: ["generation", generation.id] });
-      setCurrent(next.version ?? current + 1);
-      toast.success(`Version ${next.version} ready`);
-    },
-    onError: (err) => toast.error(apiError(err).message),
-  });
+  // The chat under this image: AI writes the edit (or asks first) and runs it → a new version.
+  const chatTurns = (generation.chat ?? []).filter((t) => t.threadId === versions[0].id);
+  const sendChat = async (message: string, textModel?: string) => {
+    const res = await GenerationsApi.chatConcept(generation.id, concept.id, { message, textModel });
+    await qc.invalidateQueries({ queryKey: ["generation", generation.id] });
+    if (res.concept) {
+      setCurrent(res.concept.version ?? current + 1);
+      toast.success(`Version ${res.concept.version} ready`);
+    }
+    return res;
+  };
 
   const [toDelete, setToDelete] = useState<CreationRef | null>(null);
 
@@ -233,12 +237,7 @@ function ConceptCard({ versions, generation, index }: { versions: Concept[]; gen
       )}
 
       {concept.creativeType !== "video" && (
-        <RefineBox
-          className="mt-4"
-          size="sm"
-          pending={refine.isPending}
-          onRefine={(instruction) => refine.mutateAsync(instruction).catch(() => undefined)}
-        />
+        <ImageChatBox className="mt-4" size="sm" turns={chatTurns} onSend={sendChat} />
       )}
 
       <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-3">
@@ -264,10 +263,21 @@ function ConceptCard({ versions, generation, index }: { versions: Concept[]; gen
           size="sm"
           variant="ghost"
           className="text-muted-foreground"
-          onClick={() => saveAnd((adId) => router.push(`/ads/${adId}`))}
+          onClick={() => (concept.adId ? router.push(`/ads/${concept.adId}`) : saveAnd((adId) => router.push(`/ads/${adId}`)))}
         >
-          <PenLine className="mr-1.5 h-3.5 w-3.5" /> Edit
+          <PenLine className="mr-1.5 h-3.5 w-3.5" /> Open ad
         </Button>
+        <DownloadButton
+          variant="button"
+          url={concept.mediaUrl}
+          video={concept.creativeType === "video"}
+          name={`${generation.brief.productName} v${concept.version ?? 1}`}
+        />
+        {concept.mediaUrl && concept.creativeType !== "video" && (
+          <Button size="sm" variant="ghost" className="text-muted-foreground" onClick={() => router.push(concept.adId ? `/copy?adId=${concept.adId}` : `/copy?imageUrl=${encodeURIComponent(concept.mediaUrl!)}`)}>
+            <Type className="mr-1.5 h-3.5 w-3.5" /> Write copy
+          </Button>
+        )}
         {ANALYZE_ENABLED && (
           <Button
             size="sm"
@@ -286,15 +296,6 @@ function ConceptCard({ versions, generation, index }: { versions: Concept[]; gen
           onClick={() => setToDelete({ generationId: generation.id, conceptId: concept.id, creativeType: concept.creativeType })}
         >
           <Trash2 className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          size="icon"
-          variant="ghost"
-          className="h-8 w-8 text-muted-foreground"
-          aria-label="Download"
-          onClick={() => toast("Export is coming soon", { description: "Rendered downloads arrive with real generation." })}
-        >
-          <Download className="h-3.5 w-3.5" />
         </Button>
       </div>
       <DeleteCreationDialog
@@ -324,6 +325,11 @@ export default function GenerationPage({ params }: { params: Promise<{ id: strin
 
   const gen = generation.data;
   const catalog = useCatalog();
+  // Made from an ad with a changed prompt: when its one image is ready, open that new ad.
+  const madeAd = gen?.sourceAdId && gen.status === "completed" && gen.concepts.length === 1 ? gen.concepts[0].adId : null;
+  useEffect(() => {
+    if (madeAd) router.replace(`/ads/${madeAd}`);
+  }, [madeAd, router]);
 
   if (generation.isLoading) {
     return (

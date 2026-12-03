@@ -21,7 +21,6 @@ export function useRunFlow() {
   return useMutation({
     mutationFn: (id: string) => FlowsApi.run(id).then(() => id),
     onSuccess: (id) => {
-      qc.invalidateQueries({ queryKey: ["wallet"] });
       qc.invalidateQueries({ queryKey: ["flows"] });
       router.push(`/flows/${id}`);
     },

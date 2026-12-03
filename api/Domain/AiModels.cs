@@ -24,8 +24,9 @@ public sealed record AiModel(
 /// <summary>
 /// The model menu. Ids name a model family, not a version ("gpt-image-flare", "nano-banana"): the version each
 /// one runs is a setting (see ModelDefaults), so a newer release is a settings change — by hand or with
-/// "Update models". Names and list prices below are for the versions this release ships with (checked Nov 2026
-/// against OpenAI, Google Gemini API, BytePlus, Kling and fal); treat prices as estimates.
+/// "Update models". Names and list prices below are for the versions this release ships with (checked Dec 2026
+/// against OpenAI, the Google Gemini API and BytePlus ModelArk); treat prices as estimates.
+/// Three providers (OpenAI, Google, BytePlus): three image models and three video models, plus Auto.
 /// </summary>
 public static class ModelCatalog
 {
@@ -42,36 +43,40 @@ public static class ModelCatalog
         new(Auto, ModelKind.Image, "Auto", "BackdropAds", "Best model for the job, with automatic fallback",
             0.053m, 0.211m, ["Recommended"]),                                    // GPT Image Flare → Nano Banana
         new("gpt-image-flare", ModelKind.Image, "GPT Image 2.6 Flare", "OpenAI", "OpenAI's fast model — sharp text and layouts, great for ad copy",
-            0.053m, 0.211m, ["New", "Best text"]),                               // medium / high, 1024²
-        new("gpt-image-sunburst", ModelKind.Image, "GPT Image 2.6 Sunburst", "OpenAI", "OpenAI's most detailed model — for intricate, polished visuals",
-            0.053m, 0.211m, []),
+            0.053m, 0.211m, ["Best text"]),                                      // medium / high, 1024²
         new("nano-banana", ModelKind.Image, "Nano Banana 2.1", "Google", "Google's everyday model — fast, photoreal, strong product consistency",
-            0.034m, 0.05m, ["Fast"]),                                            // 1K / 2K
+            0.0336m, 0.0504m, ["Fast"]),                                         // 1K / 2K
         new("nano-banana-pro", ModelKind.Image, "Nano Banana Pro", "Google", "Highest fidelity and reasoning for complex scenes",
             0.134m, 0.134m, ["Premium"]),                                        // 1K and 2K same price
-        new("seedream", ModelKind.Image, "Seedream 5.5", "ByteDance", "Rich, stylised visuals and posters",
-            0.03m, 0.0405m, []),                                                 // via fal
-        new("seedream-flash", ModelKind.Image, "Seedream 5 Flash", "ByteDance", "Budget option for quick explorations",
-            0.027m, 0.027m, ["Cheapest"]),
-        new("flux", ModelKind.Image, "FLUX 3", "Black Forest Labs", "Photorealism and lifestyle scenes",
-            0.048m, 0.192m, []),                                                 // $0.048 per megapixel: 1K / 2K
 
         // ---- Video — cost per second: 720p / 1080p -------------------------------------------------
         new(Auto, ModelKind.Video, "Auto", "BackdropAds", "Best model for the job, with automatic fallback",
-            0.231m, 0.569m, ["Recommended"], LongDurations, 10),                // Seedance → Gemini Omni Flash
-        new("seedance", ModelKind.Video, "Seedance 2.5", "ByteDance", "Top-ranked motion, multi-shot scenes, native audio",
-            0.231m, 0.569m, ["Top rated"], LongDurations, 10),                  // BytePlus direct
-        new("seedance-flash", ModelKind.Video, "Seedance 2.5 Flash", "ByteDance", "Seedance quality, quicker and cheaper (720p)",
-            0.15m, 0.15m, ["Fast"], LongDurations, 10),
-        new("gemini-omni-flash", ModelKind.Video, "Gemini Omni 1.2 Flash", "Google", "Google's video model — native audio, works with just a Google key",
-            0.07m, 0.104m, [], LongDurations, 10),
-        new("kling", ModelKind.Video, "Kling 3.0", "Kuaishou", "Realistic people and product motion (1080p adds native audio)",
-            0.084m, 0.168m, [], LongDurations, 10),
-        new("wan", ModelKind.Video, "Wan 3.0", "Alibaba", "Open model with smooth, natural motion",
-            0.10m, 0.20m, [], LongDurations, 10),                               // via fal
-        new("omnihuman", ModelKind.Video, "OmniHuman 2", "ByteDance", "Talking-avatar UGC from one photo, lip-synced",
-            0.105m, 0.105m, ["UGC"], LongDurations, 10, NeedsImage: true),    // via fal, incl. voiceover
+            0.231m, 0.569m, [], LongDurations, 10),                             // Gemini Omni Flash → Seedance (priced for the fallback)
+        new("gemini-omni-flash", ModelKind.Video, "Gemini Omni 1.2 Flash", "Google", "Google's video model with native audio — best results, lowest price per second",
+            0.07m, 0.104m, ["Recommended", "Cheapest"], LongDurations, 10),
+        new("seedance", ModelKind.Video, "Seedance 2.5", "ByteDance", "ByteDance's newest video model — sharper motion and detail, native audio",
+            0.231m, 0.569m, ["Premium"], LongDurations, 10),                    // BytePlus ModelArk: 5 s 720p $1.156, 1080p $2.843
+        new("seedance-flash", ModelKind.Video, "Seedance 2.5 Flash", "ByteDance", "Seedance 2.5, quicker and cheaper (720p), native audio",
+            0.151m, 0.151m, ["Fast"], LongDurations, 10),                       // no 1080p
     ];
+
+    /// <summary>
+    /// Models taken off the menu (Dec 2026: fal, Kling and GPT Image Sunburst). Saved prompts, flows, defaults and
+    /// old generations may still name them: they run on the replacement, and keep their name for display.
+    /// </summary>
+    private static readonly Dictionary<string, (string Name, string ReplacedBy)> Retired = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["gpt-image-sunburst"] = ("GPT Image Sunburst", "gpt-image-flare"),
+        ["seedream"] = ("Seedream", "nano-banana-pro"),
+        ["seedream-flash"] = ("Seedream Flash", "nano-banana"),
+        ["flux"] = ("FLUX", "nano-banana"),
+        ["kling"] = ("Kling", "seedance"),
+        ["wan"] = ("Wan", "gemini-omni-flash"),
+        ["omnihuman"] = ("OmniHuman", "seedance"),
+    };
+
+    /// <summary>Display name of a model that is no longer offered ("kling" → "Kling"); null for anything else.</summary>
+    public static string? RetiredName(string? id) => id is not null && Retired.TryGetValue(id, out var r) ? r.Name : null;
 
     /// <summary>
     /// The name to show for a model: the one "Update models" saved when it moved the family to a newer version
@@ -79,21 +84,27 @@ public static class ModelCatalog
     /// </summary>
     public static string DisplayName(IConfiguration configuration, string id, ModelKind? kind = null)
     {
+        if (RetiredName(id) is { } retired) return retired;
         if (!string.Equals(id, Auto, StringComparison.OrdinalIgnoreCase)
             && configuration[$"AI:ModelNames:{id}"] is { Length: > 0 } updated) return updated;
         var model = kind is { } k ? Find(k, id) : All.FirstOrDefault(m => string.Equals(m.Id, id, StringComparison.OrdinalIgnoreCase));
         return model?.Name ?? id;
     }
 
-    public static AiModel? Find(ModelKind kind, string? id) =>
-        All.FirstOrDefault(m => m.Kind == kind && string.Equals(m.Id, string.IsNullOrWhiteSpace(id) ? Auto : id, StringComparison.OrdinalIgnoreCase));
+    /// <summary>The catalog model for an id (a retired id finds its replacement); null when the id is unknown.</summary>
+    public static AiModel? Find(ModelKind kind, string? id)
+    {
+        var wanted = string.IsNullOrWhiteSpace(id) ? Auto : id;
+        if (Retired.TryGetValue(wanted, out var retired)) wanted = retired.ReplacedBy;
+        return All.FirstOrDefault(m => m.Kind == kind && string.Equals(m.Id, wanted, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>Auto: walks the configured provider chain.</summary>
     public static AiModel Default(ModelKind kind) => Find(kind, Auto)!;
 
     /// <summary>Pre-selected model for new generations and flow outputs (AI:DefaultModels:Image / Video).</summary>
     public static string DefaultImageModel { get; private set; } = "nano-banana-pro";
-    public static string DefaultVideoModel { get; private set; } = Auto;
+    public static string DefaultVideoModel { get; private set; } = "gemini-omni-flash";
 
     /// <summary>Set at startup from config; unknown ids are ignored.</summary>
     public static void ConfigureDefaults(string? image, string? video)
@@ -110,10 +121,15 @@ public static class ModelCatalog
 
     /// <summary>Image models that take attached photos as input (Gemini / OpenAI edit route).</summary>
     public static readonly HashSet<string> PhotoInputModels =
-        new(StringComparer.OrdinalIgnoreCase) { Auto, "gpt-image-flare", "gpt-image-sunburst", "nano-banana", "nano-banana-pro" };
+        new(StringComparer.OrdinalIgnoreCase) { Auto, "gpt-image-flare", "nano-banana", "nano-banana-pro" };
 
-    /// <summary>True when the model uses attached photos (photo-input image models, and video models that animate a photo).</summary>
-    public static bool AcceptsImages(AiModel m) => m.NeedsImage || (m.Kind == ModelKind.Image && PhotoInputModels.Contains(m.Id));
+    /// <summary>Video models that take attached photos as reference images (Seedance's reference_image, Gemini Omni's image input).</summary>
+    public static readonly HashSet<string> VideoPhotoModels =
+        new(StringComparer.OrdinalIgnoreCase) { Auto, "seedance", "seedance-flash", "gemini-omni-flash" };
+
+    /// <summary>True when the model uses attached photos (photo-input image models, and video models with reference images).</summary>
+    public static bool AcceptsImages(AiModel m) => m.NeedsImage
+        || (m.Kind == ModelKind.Image ? PhotoInputModels.Contains(m.Id) : VideoPhotoModels.Contains(m.Id));
 
     public static bool IsHigh(string? quality) => string.Equals(quality, "high", StringComparison.OrdinalIgnoreCase);
 
@@ -135,3 +151,4 @@ public static class ModelCatalog
     public static decimal CostUsd(AiModel model, string? quality, int durationSeconds, int count) =>
         UnitCostUsd(model, quality, durationSeconds) * Math.Max(1, count);
 }
+

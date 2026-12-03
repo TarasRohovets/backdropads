@@ -17,15 +17,11 @@ public static class SettingsEndpoints
         new("google", "Google Gemini API", ["GOOGLE_API_KEY"], ["AI:Google:ApiKey"],
             "Nano Banana, Nano Banana Pro, Gemini Omni video", "https://aistudio.google.com/apikey"),
         new("openai", "OpenAI", ["OPENAI_API_KEY"], ["AI:OpenAI:ApiKey"],
-            "GPT Image Flare and Sunburst, image edits, voiceover", "https://platform.openai.com/api-keys"),
+            "GPT Image Flare, image edits", "https://platform.openai.com/api-keys"),
         new("anthropic", "Anthropic (Claude)", ["ANTHROPIC_API_KEY"], ["AI:Anthropic:ApiKey"],
-            "Text work: reading attached PDFs and text files", "https://platform.claude.com/settings/keys"),
+            "Text work: prompts, flow and image chats, Analyze image, Ad copy, reading attached PDFs", "https://platform.claude.com/settings/keys"),
         new("seedance", "BytePlus ModelArk", ["SEEDANCE_API_KEY"], ["AI:Seedance:ApiKey"],
             "Seedance video", "https://console.byteplus.com/ark"),
-        new("kling", "Kling", ["KLING_ACCESS_KEY", "KLING_SECRET_KEY"], ["AI:Kling:AccessKey", "AI:Kling:SecretKey"],
-            "Kling video", "https://app.klingai.com/global/dev"),
-        new("fal", "fal", ["FAL_API_KEY"], ["AI:Fal:ApiKey"],
-            "Seedream, FLUX, Wan, OmniHuman", "https://fal.ai/dashboard/keys"),
     ];
 
     public static IEndpointRouteBuilder MapSettingsEndpoints(this IEndpointRouteBuilder app)
@@ -63,7 +59,6 @@ public static class SettingsEndpoints
                     image = Chain("AI:ImageProviderChain"),
                     imageEdit = Chain("AI:ImageEditProviderChain"),
                     video = Chain("AI:VideoProviderChain"),
-                    ugcVideo = Chain("AI:UgcVideoProviderChain"),
                 },
             });
         });

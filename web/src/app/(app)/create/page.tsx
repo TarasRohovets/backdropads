@@ -12,6 +12,8 @@ import { ProductsApi, type ProductImport } from "@/api/products.api";
 import { apiError } from "@/api/client";
 import { TemplatesApi } from "@/api/templates.api";
 import { PromptsApi } from "@/api/prompts.api";
+import { AnalysesApi, analysisAsPrompt } from "@/api/analyses.api";
+import { TEMPLATES_ENABLED } from "@/lib/features";
 import { PromptComposer, formatPrice, type ComposerSource } from "@/components/create/PromptComposer";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -19,9 +21,9 @@ import { cn } from "@/lib/utils";
 type Kind = ComposerSource["kind"];
 
 const SOURCES: { id: Kind; label: string; blurb: string; icon: React.ElementType }[] = [
+  { id: "describe", label: "Write a prompt", blurb: "Paste a link in it to start from a product", icon: PenLine },
   { id: "url", label: "Product link", blurb: "Shopify, WooCommerce or any store", icon: Link2 },
   { id: "image", label: "Product photo", blurb: "Or an ad you want to remix", icon: ImageIcon },
-  { id: "describe", label: "Describe it", blurb: "No link or photo yet", icon: PenLine },
 ];
 
 const PLACEHOLDERS: Record<Kind, string> = {
@@ -55,7 +57,8 @@ function CreatePage() {
   // Deep link from Uploads: /create?uploadId=upl_… starts from that photo.
   const uploadId = params.get("uploadId");
   const qc = useQueryClient();
-  const [kind, setKind] = useState<Kind>(uploadId ? "image" : "url");
+  // Start on writing a prompt; a link (from the landing page, or pasted into the prompt) switches to Product link.
+  const [kind, setKind] = useState<Kind>(uploadId ? "image" : initialUrl ? "url" : "describe");
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -76,13 +79,17 @@ function CreatePage() {
 
   // Deep links: /create?productId=… (from Brand Kit) and /create?templateId=… (from Templates).
   const productId = params.get("productId");
-  const templateId = params.get("templateId");
+  // With templates switched off (lib/features.ts) the template deep link is ignored.
+  const templateId = TEMPLATES_ENABLED ? params.get("templateId") : null;
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => TemplatesApi.list(), enabled: !!templateId });
   const template = templates.data?.find((t) => t.id === templateId);
-  // Deep link from Prompts: /create?promptId=prm_… starts from a saved prompt.
+  // Deep link from Prompts: /create?promptId=prm_… starts from a saved prompt; /create?analysisId=ana_… from an
+  // image analysis (its prompt).
   const promptId = params.get("promptId");
   const savedPrompts = useQuery({ queryKey: ["prompts"], queryFn: () => PromptsApi.list(), enabled: !!promptId });
-  const savedPrompt = savedPrompts.data?.find((p) => p.id === promptId) ?? null;
+  const analysisId = params.get("analysisId");
+  const analysis = useQuery({ queryKey: ["media-analyses", analysisId], queryFn: () => AnalysesApi.get(analysisId!), enabled: !!analysisId });
+  const savedPrompt = savedPrompts.data?.find((p) => p.id === promptId) ?? (analysis.data ? analysisAsPrompt(analysis.data) : null);
   useEffect(() => {
     if (savedPrompt) setKind("describe");
   }, [savedPrompt]);
@@ -325,6 +332,11 @@ function CreatePage() {
           initialProductId={productId}
           templateId={templateId}
           initialPrompt={savedPrompt}
+          onLink={(link) => {
+            setUrl(link);
+            setKind("url");
+            toast.success("Product link found", { description: "Reading the product page — your text stays as context." });
+          }}
         />
         <p className="mt-2 px-1 text-xs text-muted-foreground">
           {kind === "describe"

@@ -26,7 +26,7 @@ const EXAMPLES = [
 
 /**
  * "Write with AI" on the Prompts page: one message → a group of prompts, each written for the chosen image or video
- * model (Nano Banana Pro, Veo…). The group can go to Flows (one image each); any prompt can go to Create for one image.
+ * model (Nano Banana Pro, Seedance…). The group can go to Flows (one image each); any prompt can go to Create for one image.
  */
 export function PromptChatBox({ onWritten }: { onWritten: (group: PromptGroup) => void }) {
   const router = useRouter();

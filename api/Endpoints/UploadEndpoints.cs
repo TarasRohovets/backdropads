@@ -98,6 +98,14 @@ public static class UploadEndpoints
             return Results.NoContent();
         }).WithTags("Uploads");
 
+        // Download buttons: a 10-minute link that saves the image or video as a file (instead of opening it in a tab).
+        // Only our own media; `name` becomes the file name ("summer-sale" → summer-sale-1a2b3c.png).
+        app.MapGet("/api/media/download", (string? url, string? name, MediaStore media) =>
+        {
+            if (string.IsNullOrWhiteSpace(url) || !media.IsOwn(url)) return Results.BadRequest(new { error = "That file can't be downloaded here." });
+            return media.DownloadUrl(url, name) is { } link ? Results.Ok(new { url = link }) : Results.Ok(new { url, direct = false });
+        }).WithTags("Uploads");
+
         return app;
     }
 }

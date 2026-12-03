@@ -4,6 +4,8 @@ namespace BackdropAds.Api.Endpoints;
 
 public class CreateGenerationRequest
 {
+    /// <summary>The ad this new one is made from (its prompt changed), shown as "made from".</summary>
+    public string? SourceAdId { get; set; }
     public Platform Platform { get; set; }
     public Placement Placement { get; set; }
     public CreativeType CreativeType { get; set; }
@@ -88,6 +90,23 @@ public class RefineRequest
     public string? Instruction { get; set; }
 }
 
+/// <summary>A new ad from an existing one with a changed prompt (same settings unless given).</summary>
+public class GenerateFromAdRequest
+{
+    public string? Prompt { get; set; }
+    public string? Model { get; set; }
+    public string? Quality { get; set; }
+    public int? DurationSeconds { get; set; }
+}
+
+/// <summary>A message in the chat under one image: what to change, in the user's words.</summary>
+public class ImageChatRequest
+{
+    public string? Message { get; set; }
+    /// <summary>The Claude model for the chat (Opus or Fable when picked; see AiPlans); null = the standard one.</summary>
+    public string? TextModel { get; set; }
+}
+
 public class CreateProductRequest
 {
     public string? Name { get; set; }
@@ -154,6 +173,8 @@ public class FlowFromPromptsRequest
 {
     public string? GroupId { get; set; }
     public List<string>? PromptIds { get; set; }
+    /// <summary>Analyses (Analyze image) whose prompts become cards too.</summary>
+    public List<string>? AnalysisIds { get; set; }
     public string? PhotoUrl { get; set; }
 }
 

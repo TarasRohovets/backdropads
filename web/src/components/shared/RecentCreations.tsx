@@ -9,6 +9,7 @@ import { GenerationsApi } from "@/api/generations.api";
 import { CreativePreview } from "@/components/creative/CreativePreview";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { DeleteCreationDialog, type CreationRef } from "@/components/shared/DeleteCreationDialog";
+import { DownloadButton } from "@/components/shared/DownloadButton";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ratioCss } from "@/lib/taxonomy";
 
@@ -79,7 +80,7 @@ export function RecentCreations({ limit = 8 }: { limit?: number }) {
     <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
       {tiles.map((t) => (
         <div key={t.key} className="group relative">
-          <Link href={`/generations/${t.generation.id}`} className="card-hover block rounded-2xl">
+          <Link href={t.kind === "concept" && t.concept.adId ? `/ads/${t.concept.adId}` : `/generations/${t.generation.id}`} className="card-hover block rounded-2xl">
             {t.kind === "failed" ? (
               <div
                 className="flex w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-flame/40 bg-flame-soft px-3 text-center text-xs text-muted-foreground"
@@ -115,6 +116,15 @@ export function RecentCreations({ limit = 8 }: { limit?: number }) {
               />
             )}
           </Link>
+          {t.kind === "concept" && t.concept.mediaUrl && (
+            <DownloadButton
+              variant="overlay"
+              url={t.concept.mediaUrl}
+              video={t.concept.creativeType === "video"}
+              name={`${t.generation.brief.productName} v${t.concept.version ?? 1}`}
+              className="absolute right-12 top-2 transition-opacity focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+            />
+          )}
           {t.kind === "concept" && (
             <button
               type="button"
@@ -131,3 +141,4 @@ export function RecentCreations({ limit = 8 }: { limit?: number }) {
     </div>
   );
 }
+

@@ -6,11 +6,14 @@ import { useRouter } from "next/navigation";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import { toast } from "sonner";
-import { ArrowRight, Clapperboard, Copy, Image as ImageIcon, Loader2, MoreHorizontal, Plus, Trash2, Workflow, Download, Upload } from "lucide-react";
-import { downloadFlow, type FlowDoc, type FlowFile, type FlowTemplate } from "@/lib/flows";
+import { AlertTriangle, ArrowRight, CheckCircle2, Clapperboard, Copy, Image as ImageIcon, Loader2, MoreHorizontal, Plus, Search, Trash2, Workflow, Download, Upload } from "lucide-react";
+import { downloadFlow, type FlowDoc, type FlowFile, type FlowTemplate, type OutputStepData } from "@/lib/flows";
+import { useCatalog } from "@/hooks/use-catalog";
+import { findModel, usd } from "@/lib/catalog";
 import { FlowsApi } from "@/api/flows.api";
 import { apiError } from "@/api/client";
 import { cn } from "@/lib/utils";
+import { TEMPLATES_ENABLED } from "@/lib/features";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,32 +22,127 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { FlowComposerBox } from "@/components/flows/FlowComposerBox";
 
-/** A tiny left-to-right sketch of the flow's cards. */
+/** A left-to-right sketch of the flow's cards, for flows that haven't made anything yet. */
 function FlowSketch({ flow }: { flow: FlowDoc }) {
   const steps = [...flow.nodes].sort((a, b) => a.position.x - b.position.x);
   let n = 0;
   return (
-    <div className="flex h-12 w-full items-center gap-1 overflow-hidden rounded-xl bg-[radial-gradient(hsl(var(--foreground)/0.08)_1px,transparent_1px)] bg-[length:12px_12px] px-2.5">
+    <div className="flex h-full w-full items-center justify-center gap-1 overflow-hidden bg-[radial-gradient(hsl(var(--foreground)/0.09)_1px,transparent_1px)] bg-[length:14px_14px] px-4">
       {steps.slice(0, 5).map((s, i) => {
         const isOut = s.type === "output";
         const video = isOut && (s.data as { mode?: string }).mode === "video";
         if (!isOut) n++;
         return (
           <div key={s.id} className="flex items-center gap-1">
-            {i > 0 && <span className="h-px w-2.5 bg-iris/70" />}
+            {i > 0 && <span className="h-px w-3 bg-iris/60" />}
             <span
               className={cn(
-                "flex h-7 items-center justify-center rounded-lg px-1.5 font-mono text-[10px] font-bold",
-                isOut ? "bg-primary text-primary-foreground" : "border border-iris/40 bg-iris/10 text-iris"
+                "flex h-9 min-w-9 items-center justify-center rounded-xl px-2 font-mono text-[11px] font-bold shadow-sm",
+                isOut ? "bg-primary text-primary-foreground" : "border border-iris/40 bg-card text-iris"
               )}
             >
-              {isOut ? video ? <Clapperboard className="h-3.5 w-3.5" /> : <ImageIcon className="h-3.5 w-3.5" /> : String(n).padStart(2, "0")}
+              {isOut ? video ? <Clapperboard className="h-4 w-4" /> : <ImageIcon className="h-4 w-4" /> : String(n).padStart(2, "0")}
             </span>
           </div>
         );
       })}
-      {steps.length > 5 && <span className="text-[10px] text-muted-foreground">+{steps.length - 5}</span>}
+      {steps.length > 5 && <span className="ml-1 font-mono text-[10px] text-muted-foreground">+{steps.length - 5}</span>}
     </div>
+  );
+}
+
+/** Up to 4 results of the last run as a mosaic; falls back to the sketch. */
+function FlowPreview({ flow }: { flow: FlowDoc }) {
+  const urls = (flow.lastRun?.steps ?? []).flatMap((s) => s.resultUrls).filter((u): u is string => !!u).slice(0, 4);
+  if (urls.length === 0) return <FlowSketch flow={flow} />;
+  const isVideo = (u: string) => /\.(mp4|webm|mov)(\?|$)/i.test(u);
+  return (
+    <div className={cn("grid h-full w-full gap-0.5", urls.length === 1 ? "grid-cols-1" : "grid-cols-2", urls.length > 2 && "grid-rows-2")}>
+      {urls.map((u, i) => (
+        <div key={i} className={cn("relative overflow-hidden bg-secondary", urls.length === 3 && i === 0 && "row-span-2")}>
+          {isVideo(u) ? (
+            <video src={`${u}#t=0.1`} muted playsInline preload="metadata" className="h-full w-full object-cover" />
+          ) : (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={u} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function FlowCard({ flow: f, onExport, onCopy, onDelete }: { flow: FlowDoc; onExport: () => void; onCopy: () => void; onDelete: () => void }) {
+  const catalog = useCatalog();
+  const steps = f.nodes.filter((n) => n.type === "prompt").length;
+  const outputs = f.nodes.filter((n) => n.type === "output").map((n) => n.data as OutputStepData);
+  const first = outputs[0];
+  const mode = first?.mode ?? "image";
+  const made = outputs.reduce((sum, o) => sum + (o.count || 1), 0);
+  const run = f.lastRun;
+  const results = (run?.steps ?? []).flatMap((s) => s.resultUrls).filter(Boolean).length;
+  const status = run?.status;
+  return (
+    <li className="group relative flex flex-col overflow-hidden rounded-2xl border border-border bg-card transition-all hover:-translate-y-0.5 hover:border-iris/50 hover:shadow-[0_20px_50px_-30px_hsl(var(--iris)/0.7)]">
+      <Link href={`/flows/${f.id}`} className="absolute inset-0 z-[1]" aria-label={`Open ${f.name}`} />
+      <div className="relative aspect-[16/9] border-b border-border">
+        <FlowPreview flow={f} />
+        <span
+          className={cn(
+            "absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold backdrop-blur",
+            status === "running" ? "bg-primary/90 text-primary-foreground"
+              : status === "completed" ? "bg-black/60 text-mint"
+                : status === "failed" ? "bg-black/60 text-flame"
+                  : "bg-black/50 text-white/80"
+          )}
+        >
+          {status === "running" ? <><Loader2 className="h-3 w-3 animate-spin" /> Running</>
+            : status === "completed" ? <><CheckCircle2 className="h-3 w-3" /> {results} made</>
+              : status === "failed" ? <><AlertTriangle className="h-3 w-3" /> Last run failed</>
+                : "Not run yet"}
+        </span>
+      </div>
+      <div className="flex flex-1 flex-col p-4">
+        <div className="flex items-start justify-between gap-2">
+          <h3 className="line-clamp-1 font-display text-base font-bold group-hover:text-foreground">{f.name}</h3>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="relative z-[2] -mr-2 -mt-1 h-8 w-8 shrink-0 text-muted-foreground" aria-label="Flow actions">
+                <MoreHorizontal className="h-4 w-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-40">
+              <DropdownMenuItem onClick={onExport}>
+                <Download className="mr-2 h-4 w-4" /> Export
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onCopy}>
+                <Copy className="mr-2 h-4 w-4" /> Copy flow
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={onDelete}>
+                <Trash2 className="mr-2 h-4 w-4" /> Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+          <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 font-medium">
+            {mode === "video" ? <Clapperboard className="h-3 w-3" /> : <ImageIcon className="h-3 w-3" />}
+            {made} {mode === "video" ? (made === 1 ? "video" : "videos") : made === 1 ? "image" : "images"}
+            {first?.ratio ? ` · ${first.ratio}` : ""}
+          </span>
+          {steps > 0 && <span className="rounded-full bg-secondary px-2 py-0.5 font-medium">{steps} {steps === 1 ? "step" : "steps"}</span>}
+          {first && <span className="max-w-[10rem] truncate rounded-full bg-secondary px-2 py-0.5 font-medium">{findModel(catalog.models, mode, first.model).name}</span>}
+        </div>
+        <div className="mt-auto flex items-center justify-between gap-2 pt-4 text-[11px] text-muted-foreground">
+          <span>Edited {formatDistanceToNow(new Date(f.updatedAt), { addSuffix: true })}</span>
+          <span className="flex items-center gap-2">
+            {run?.estimatedCostUsd ? <span className="font-mono" title="Estimated cost at your AI providers' list prices">≈ {usd(run.estimatedCostUsd)} last run</span> : null}
+            <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+          </span>
+        </div>
+      </div>
+    </li>
   );
 }
 
@@ -55,7 +153,11 @@ export default function FlowsPage() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [templateId, setTemplateId] = useState("blank");
-  const templates = useQuery({ queryKey: ["flow-templates"], queryFn: () => FlowsApi.templates(), enabled: open, staleTime: Infinity });
+  const [search, setSearch] = useState("");
+  const visible = [...(flows.data ?? [])]
+    .sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))
+    .filter((f) => !search.trim() || f.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const templates = useQuery({ queryKey: ["flow-templates"], queryFn: () => FlowsApi.templates(), enabled: open && TEMPLATES_ENABLED, staleTime: Infinity });
 
   const create = useMutation({
     mutationFn: () => FlowsApi.create(name.trim(), templateId),
@@ -108,7 +210,7 @@ export default function FlowsPage() {
   // Quick start: /flows?template=product-hero makes that flow and opens it with the photo picker ready.
   const started = useRef(false);
   useEffect(() => {
-    const template = new URLSearchParams(window.location.search).get("template");
+    const template = TEMPLATES_ENABLED ? new URLSearchParams(window.location.search).get("template") : null;
     if (!template || started.current) return;
     started.current = true;
     FlowsApi.create("", template)
@@ -167,9 +269,9 @@ export default function FlowsPage() {
       {(flows.data?.length ?? 0) > 0 && <p className="eyebrow mt-10">Your flows</p>}
 
       {flows.isLoading ? (
-        <div className="mt-8 space-y-2">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-[74px] rounded-2xl" />
+        <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-64 rounded-2xl" />
           ))}
         </div>
       ) : flows.isError ? (
@@ -188,76 +290,34 @@ export default function FlowsPage() {
           </Button>
         </div>
       ) : (
-        <ul className="mt-3 space-y-2 pb-10">
-          {flows.data!.map((f) => {
-            const prompts = f.nodes.filter((n) => n.type === "prompt").length;
-            const outs = f.nodes.filter((n) => n.type === "output").length;
-            const status = f.lastRun?.status;
-            return (
-              <li
-                key={f.id}
-                className="group relative flex items-center gap-4 rounded-2xl border border-border bg-card px-4 py-3 transition-colors hover:border-iris/50"
-              >
-                <Link href={`/flows/${f.id}`} className="absolute inset-0 rounded-2xl" aria-label={`Open ${f.name}`} />
-                <div className="hidden w-48 shrink-0 sm:block">
-                  <FlowSketch flow={f} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-2 font-display text-base font-bold">
-                    <span className="truncate">{f.name}</span>
-                    {status === "running" ? (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-bold text-primary">
-                        <Loader2 className="h-3 w-3 animate-spin" /> Running
-                      </span>
-                    ) : status === "completed" ? (
-                      <span className="shrink-0 rounded-full bg-mint-soft px-2 py-0.5 text-[10px] font-bold text-mint">Last run done</span>
-                    ) : status === "failed" ? (
-                      <span className="shrink-0 rounded-full bg-flame-soft px-2 py-0.5 text-[10px] font-bold text-flame">Last run failed</span>
-                    ) : null}
-                  </p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {prompts} {prompts === 1 ? "step" : "steps"} · {outs} {outs === 1 ? "output" : "outputs"}
-                    <span className="sm:hidden"> · edited {formatDistanceToNow(new Date(f.updatedAt), { addSuffix: true })}</span>
-                  </p>
-                </div>
-                <span className="hidden shrink-0 text-xs text-muted-foreground md:block">
-                  Edited {formatDistanceToNow(new Date(f.updatedAt), { addSuffix: true })}
-                </span>
-                <Button asChild size="sm" variant="outline" className="relative z-10 hidden shrink-0 sm:inline-flex">
-                  <Link href={`/flows/${f.id}`}>
-                    Open <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="icon" className="relative z-10 h-8 w-8 shrink-0 text-muted-foreground" aria-label="Flow actions">
-                      <MoreHorizontal className="h-4 w-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-40">
-                    <DropdownMenuItem onClick={() => downloadFlow(f)}>
-                      <Download className="mr-2 h-4 w-4" /> Export
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => copy.mutate(f.id)}>
-                      <Copy className="mr-2 h-4 w-4" /> Copy flow
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => remove.mutate(f.id)}>
-                      <Trash2 className="mr-2 h-4 w-4" /> Delete
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-muted-foreground">
+              {visible.length === flows.data!.length ? `${flows.data!.length} flow${flows.data!.length === 1 ? "" : "s"}` : `${visible.length} of ${flows.data!.length}`} · newest edits first
+            </p>
+            {flows.data!.length > 3 && (
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search flows" className="h-9 pl-8 text-sm" aria-label="Search flows" />
+              </div>
+            )}
+          </div>
+          <ul className="mt-3 grid gap-4 pb-10 sm:grid-cols-2 lg:grid-cols-3">
+            {visible.map((f) => (
+              <FlowCard key={f.id} flow={f} onExport={() => downloadFlow(f)} onCopy={() => copy.mutate(f.id)} onDelete={() => remove.mutate(f.id)} />
+            ))}
+            {visible.length === 0 && <li className="col-span-full py-10 text-center text-sm text-muted-foreground">No flow matches that search.</li>}
+          </ul>
+        </>
       )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle className="font-display">New flow</DialogTitle>
-            <DialogDescription>Start from a ready-made flow or a blank one. You can change every step afterwards.</DialogDescription>
+            <DialogDescription>
+              {TEMPLATES_ENABLED ? "Start from a ready-made flow or a blank one. You can change every step afterwards." : "A blank flow: add your steps on the board."}
+            </DialogDescription>
           </DialogHeader>
           <form
             className="space-y-4"
@@ -266,7 +326,7 @@ export default function FlowsPage() {
               create.mutate();
             }}
           >
-            <div className="grid max-h-72 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2">
+            <div className={cn("grid max-h-72 grid-cols-1 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-2", !TEMPLATES_ENABLED && "hidden")}>
               {(templates.data ?? []).map((t: FlowTemplate) => {
                 const on = t.id === templateId;
                 return (

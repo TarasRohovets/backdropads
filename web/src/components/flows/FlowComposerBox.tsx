@@ -3,11 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowUp, Clapperboard, Image as ImageIcon, Images, Loader2, Paperclip, PenLine, Play, RotateCcw, ScrollText, Sparkles, X } from "lucide-react";
-import { PromptsApi } from "@/api/prompts.api";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { PromptPickerDialog, type PromptPick } from "@/components/prompts/PromptPickerDialog";
 import { FlowsApi, type ComposedFlowResult } from "@/api/flows.api";
 import { UploadsApi, type Upload } from "@/api/uploads.api";
 import { apiError } from "@/api/client";
@@ -70,14 +69,16 @@ export function FlowComposerBox() {
     },
   });
 
-  // Or start from a prompt set written on the Prompts page: one image per prompt.
-  const sets = useQuery({ queryKey: ["prompt-groups"], queryFn: () => PromptsApi.groups(), staleTime: 30_000 });
+  // Or start from what's saved: single prompts, a prompt set, or image analyses (one card each).
+  const [pickerOpen, setPickerOpen] = useState(false);
   const fromSet = useMutation({
-    mutationFn: (groupId: string) => FlowsApi.fromPrompts({ groupId, photoUrl: photo?.url ?? null }),
+    mutationFn: (pick: PromptPick) => FlowsApi.fromPrompts({ ...pick, photoUrl: photo?.url ?? null }),
     onSuccess: (res) => {
+      setPickerOpen(false);
       setResult(res);
       qc.invalidateQueries({ queryKey: ["flows"] });
       qc.invalidateQueries({ queryKey: ["prompts"] });
+      qc.invalidateQueries({ queryKey: ["media-analyses"] });
     },
     onError: failed,
   });
@@ -85,7 +86,6 @@ export function FlowComposerBox() {
   const run = useMutation({
     mutationFn: (id: string) => FlowsApi.run(id),
     onSuccess: (_, id) => {
-      qc.invalidateQueries({ queryKey: ["wallet"] });
       qc.invalidateQueries({ queryKey: ["flows"] });
       router.push(`/flows/${id}`);
     },
@@ -209,39 +209,15 @@ export function FlowComposerBox() {
                 e.target.value = "";
               }}
             />
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  disabled={fromSet.isPending}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-secondary/60 px-3 text-xs font-semibold text-secondary-foreground transition-colors hover:border-iris/60 hover:text-foreground disabled:opacity-50"
-                >
-                  {fromSet.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScrollText className="h-3.5 w-3.5" />} From a prompt set
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="w-72">
-                <DropdownMenuLabel className="eyebrow">Your prompt sets</DropdownMenuLabel>
-                <div className="max-h-72 overflow-y-auto">
-                  {(sets.data ?? []).length === 0 && (
-                    <p className="px-2 py-2 text-xs text-muted-foreground">None yet. Write a set on the Prompts page: “3 photos: x, y, z”.</p>
-                  )}
-                  {(sets.data ?? []).map((g) => (
-                    <DropdownMenuItem key={g.id} onClick={() => fromSet.mutate(g.id)} className="flex-col items-start gap-0.5">
-                      <span className="flex w-full items-center gap-1.5">
-                        {g.kind === "video" ? <Clapperboard className="h-3 w-3 shrink-0 text-muted-foreground" /> : <ImageIcon className="h-3 w-3 shrink-0 text-muted-foreground" />}
-                        <span className="truncate text-sm font-semibold">{g.name}</span>
-                        <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">{g.prompts.length}</span>
-                      </span>
-                      <span className="line-clamp-1 text-[11px] text-muted-foreground">{g.prompts.map((p) => p.title).join(" · ")}</span>
-                    </DropdownMenuItem>
-                  ))}
-                </div>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem asChild>
-                  <Link href="/prompts"><ScrollText className="mr-2 h-3.5 w-3.5" /> Write a new set</Link>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <button
+              type="button"
+              onClick={() => setPickerOpen(true)}
+              disabled={fromSet.isPending}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-border bg-secondary/60 px-3 text-xs font-semibold text-secondary-foreground transition-colors hover:border-iris/60 hover:text-foreground disabled:opacity-50"
+            >
+              {fromSet.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ScrollText className="h-3.5 w-3.5" />} Saved prompts
+            </button>
+            <PromptPickerDialog open={pickerOpen} onOpenChange={setPickerOpen} mode="flow" onPick={(p) => fromSet.mutate(p)} busy={fromSet.isPending} />
             <LibraryDialog open={libraryOpen} onOpenChange={setLibraryOpen} selectedUrls={photos.map((p) => p.url)} onToggle={pickFromLibrary} onUploadNew={() => fileRef.current?.click()} />
             <div className="ml-auto flex items-center gap-1.5">
               <PromptModelPicker ai={writer.ai} value={writer.model?.id} onChange={writer.choose} />

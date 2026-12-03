@@ -129,6 +129,34 @@ public class MediaStore
             : null;
     }
 
+    /// <summary>
+    /// A link to one of our files that the browser saves as a file instead of showing it. Azure: a short-lived signed
+    /// blob link that sets Content-Disposition: attachment (null when the storage key can't sign). Folder: the /media
+    /// link with ?download={file name}, which the media endpoint serves as an attachment. Null for links that aren't ours.
+    /// </summary>
+    public string? DownloadUrl(string url, string? fileName)
+    {
+        if (NameOf(url) is not { } name) return null;
+        var ext = Path.GetExtension(name).ToLowerInvariant();
+        var slug = System.Text.RegularExpressions.Regex.Replace((fileName ?? "").ToLowerInvariant(), "[^a-z0-9]+", "-").Trim('-');
+        if (slug.Length > 60) slug = slug[..60].TrimEnd('-');
+        var stem = Path.GetFileNameWithoutExtension(name);
+        var file = $"{(slug.Length > 0 ? slug : "backdropads")}-{stem[..Math.Min(6, stem.Length)]}{ext}";
+        if (_container is null) return $"{RoutePrefix}{name}?download={Uri.EscapeDataString(file)}";
+
+        var blob = _container.GetBlobClient(name);
+        if (!blob.CanGenerateSasUri) return null;
+        var sas = new Azure.Storage.Sas.BlobSasBuilder(Azure.Storage.Sas.BlobSasPermissions.Read, DateTimeOffset.UtcNow.AddMinutes(10))
+        {
+            BlobContainerName = _container.Name,
+            BlobName = name,
+            StartsOn = DateTimeOffset.UtcNow.AddMinutes(-5), // clock skew
+            ContentDisposition = $"attachment; filename=\"{file}\"",
+            ContentType = MimeFor(name),
+        };
+        return blob.GenerateSasUri(sas).AbsoluteUri;
+    }
+
     /// <summary>Deletes one of our files (no-op for URLs that aren't ours).</summary>
     public async Task DeleteAsync(string url, CancellationToken cancellationToken = default)
     {

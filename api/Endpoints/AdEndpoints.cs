@@ -14,6 +14,7 @@ public static class AdEndpoints
         group.MapGet("/", (string? platform, string? creativeType, string? status, string? search, string? productId, string? folderId,
             AppStore store, IUserContext userContext) =>
         {
+            store.BackfillAds(userContext.WorkspaceId); // older images and videos become ads too (once)
             IEnumerable<Ad> ads = store.ListAds(userContext.WorkspaceId);
 
             if (!string.IsNullOrWhiteSpace(productId))
@@ -75,6 +76,14 @@ public static class AdEndpoints
             if (folderId is not null && store.GetFolder(folderId, userContext.WorkspaceId) is null)
                 return Results.BadRequest(new { error = "That folder doesn't exist any more." });
 
+            // Every finished image already is an ad: "save" just files it (and renames it), it never makes a copy.
+            if (store.AdForConcept(generation, concept) is { } existing)
+            {
+                if (folderId is not null) existing.FolderId = folderId;
+                if (!string.IsNullOrWhiteSpace(request.Name)) existing.Name = TextLimits.Cut(request.Name, TextLimits.Name)!;
+                return Results.Ok(existing);
+            }
+
             var ad = store.AddAd(new Ad
             {
                 Id = Ids.New("ad"),
@@ -101,6 +110,9 @@ public static class AdEndpoints
                 ProductId = generation.ProductId,
                 FolderId = folderId,
                 CreatedAt = DateTimeOffset.UtcNow,
+                // The chat under that image comes along (its version numbers belong to the generation, so they're dropped).
+                Chat = generation.Chat.Where(t => t.ThreadId == ImageChat.RootOf(generation, concept))
+                    .Select(t => new ImageChatTurn { Id = Ids.New("msg"), Role = t.Role, Text = t.Text, CreatedAt = t.CreatedAt }).ToList(),
             });
 
             return Results.Created($"/api/ads/{ad.Id}", ad);
@@ -193,23 +205,132 @@ public static class AdEndpoints
             var guard = Guards.CheckEdit(http, limits, user);
             if (guard is not null) return guard;
 
-            var media = await editor.EditAsync(new EditSpec(ad.MediaUrl, ad.ImageSeed, instruction, ad.AspectRatio), cancellationToken);
+            var media = await editor.EditAsync(new EditSpec(ad.MediaUrl, ad.ImageSeed, ImageChat.EditFor(instruction, instruction), ad.AspectRatio), cancellationToken);
             if (media.IsFallback)
                 return Results.Json(new { error = "No image-edit model is responding right now. Check your API keys in Settings." },
                     statusCode: StatusCodes.Status503ServiceUnavailable);
 
-            // First refinement: capture the original as v1 so it can be restored.
-            if (ad.Versions.Count == 0)
-                ad.Versions.Add(Snapshot(ad, 1, null, ad.CreatedAt));
+            // An ad never changes: the edit is a new ad, made from this one.
+            return Results.Ok(store.AddAd(EditedFrom(ad, media, instruction, ad.Chat)));
+        });
 
-            var next = ad.Versions.Max(v => v.Version) + 1;
-            ad.ImageSeed = media.ImageSeed ?? ad.ImageSeed;
-            ad.MediaUrl = media.Url ?? (media.ImageSeed is null ? ad.MediaUrl : null);
-            ad.Model = media.Model;
-            ad.CurrentVersion = next;
-            ad.Versions.Add(Snapshot(ad, next, instruction, DateTimeOffset.UtcNow));
+        // The chat under the ad's image: AI writes the edit (or asks first, only when it really can't tell) → new current version.
+        group.MapPost("/{id}/chat", async (string id, ImageChatRequest request, HttpContext http, AppStore store,
+            IUserContext userContext, RateLimitService limits, AiTextGate gate, ImageChat chat, ImageEditRouter editor,
+            MediaStore mediaStore, CancellationToken ct) =>
+        {
+            var message = request.Message?.Trim() ?? "";
+            if (message.Length < 2) return Results.BadRequest(new { error = "Say what to change." });
+            if (message.Length > TextLimits.Instruction)
+                return Results.BadRequest(new { error = $"Keep it under {TextLimits.Instruction} characters." });
 
-            return Results.Ok(ad);
+            var ad = store.GetAd(id, userContext.WorkspaceId);
+            if (ad is null) return Results.NotFound(new { error = $"Ad '{id}' not found." });
+            if (ad.CreativeType == CreativeType.Video)
+                return Results.BadRequest(new { error = "The chat edits images. Regenerate video instead." });
+            var user = store.GetUser(userContext.UserId);
+            if (user is null) return Results.Unauthorized();
+
+            var (ticket, refusal) = await gate.OpenAsync(user, request.TextModel);
+            if (refusal is not null) return refusal;
+            ImageChatAnswer answer;
+            try
+            {
+                var image = await chat.ReadAsync(mediaStore, ad.MediaUrl, ct);
+                var about = $"{ad.Name} · {ad.Platform} {ad.AspectRatio} · headline next to it: \"{ad.Hook}\"";
+                answer = await chat.DecideAsync(message, image, about, ad.Chat, ticket!.Model.Id, ModelCatalog.EditCostUsd, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                await gate.CancelAsync(ticket!);
+                throw;
+            }
+            var (used, limit) = await gate.CloseAsync(ticket, answer.ByAi, answer.Model, answer.CostUsd);
+            var aiModel = answer.ByAi && answer.Model is not null ? AiPlans.NameOf(answer.Model) : null;
+
+            if (answer.Edit is null)
+            {
+                ImageChat.Say(ad.Chat, null, "user", message);
+                ImageChat.Say(ad.Chat, null, "assistant", answer.Reply, options: answer.Options);
+                return Results.Ok(new { reply = answer.Reply, options = answer.Options, changed = false, ad, byAi = answer.ByAi, model = aiModel, used, limit });
+            }
+
+            var guard = Guards.CheckEdit(http, limits, user);
+            if (guard is not null) return guard;
+            var media = await editor.EditAsync(new EditSpec(ad.MediaUrl, ad.ImageSeed, ImageChat.EditFor(answer.Edit, message), ad.AspectRatio), ct);
+            ImageChat.Say(ad.Chat, null, "user", message);
+            if (media.IsFallback)
+            {
+                ImageChat.Say(ad.Chat, null, "assistant", "Image editing is unavailable right now. Check your API keys in Settings, or try again in a bit.");
+                return Results.Json(new { error = "No image-edit model is responding right now. Check your API keys in Settings." },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            // An ad never changes: the edit is a new ad, made from this one; the chat carries on there.
+            var made = EditedFrom(ad, media, answer.Edit, ad.Chat);
+            ImageChat.Say(made.Chat, null, "assistant", answer.Reply);
+            store.AddAd(made);
+            return Results.Ok(new { reply = answer.Reply, options = (List<string>?)null, changed = true, ad = made, byAi = answer.ByAi, model = aiModel, used, limit });
+        });
+
+        // A new ad from this one with a changed prompt: the same settings (platform, format, model, quality, length,
+        // product photos, brand kit) and the new words. The new ad says it was made from this one.
+        group.MapPost("/{id}/generate", (string id, GenerateFromAdRequest request, HttpContext http, AppStore store,
+            IUserContext userContext, RateLimitService limits) =>
+        {
+            var ad = store.GetAd(id, userContext.WorkspaceId);
+            if (ad is null) return Results.NotFound(new { error = $"Ad '{id}' not found." });
+            var prompt = TextLimits.Cut(request.Prompt, TextLimits.Prompt) ?? "";
+            if (prompt.Length < 4) return Results.BadRequest(new { error = "Write the prompt for the new ad (at least a few words)." });
+            var user = store.GetUser(userContext.UserId);
+            if (user is null) return Results.Unauthorized();
+
+            var source = ad.GenerationId is { } gid ? store.GetGeneration(gid, userContext.WorkspaceId) : null;
+            var isVideo = ad.CreativeType == CreativeType.Video;
+            var kind = isVideo ? ModelKind.Video : ModelKind.Image;
+            var model = ModelCatalog.Find(kind, request.Model ?? ad.ModelPicked ?? source?.Model) ?? ModelCatalog.Preferred(kind);
+            var quality = ModelCatalog.IsHigh(request.Quality ?? ad.Quality ?? source?.Quality) ? "high" : "standard";
+            var duration = isVideo ? ModelCatalog.Duration(model, request.DurationSeconds ?? ad.DurationSeconds ?? source?.DurationSeconds) : 0;
+            var guard = Guards.CheckGeneration(http, store, limits, user, isVideo);
+            if (guard is not null) return guard;
+
+            // The brief of the generation it came from, with the new prompt (an edit's instruction doesn't carry over).
+            var brief = source is null
+                ? new Brief { ProductName = ad.Name, TargetAudience = "General consumers", TargetMarket = "United States", Language = "English (US)", Tone = "Bold & punchy", CallToAction = ad.CallToAction }
+                : JsonColumns.Deserialize<Brief>(JsonColumns.Serialize(source.Brief));
+            brief.ProductDescription = prompt;
+            brief.KeyBenefit = TextLimits.Cut(prompt.Split('.', '!', '\n')[0], 400) ?? "";
+            brief.EditInstruction = null;
+            brief.DocumentNotes = null;
+            if (ad.ParentAdId is not null && ad.ConceptId is null && ad.MediaUrl is not null && source?.Brief.ReferenceCreativeUrl is null)
+                brief.ReferenceCreativeUrl = null;
+
+            var generation = store.AddGeneration(new Generation
+            {
+                Id = Ids.New("gen"),
+                UserId = user.Id,
+                WorkspaceId = userContext.WorkspaceId,
+                Platform = ad.Platform,
+                Placement = ad.Placement,
+                CreativeType = ad.CreativeType,
+                AspectRatio = ad.AspectRatio,
+                Brief = brief,
+                ConceptCount = 1,
+                Quality = quality,
+                StyleId = source?.StyleId,
+                Model = model.Id,
+                DurationSeconds = isVideo ? duration : null,
+                EstimatedCostUsd = ModelCatalog.CostUsd(model, quality, duration, 1),
+                ProductId = ad.ProductId ?? source?.ProductId,
+                ProductImageSeed = source?.ProductImageSeed,
+                ProductPalette = source?.ProductPalette,
+                Brand = source?.Brand,
+                SourceAdId = ad.Id,
+                Status = GenerationStatus.Processing,
+                CreatedAt = DateTimeOffset.UtcNow,
+                Concepts = [],
+            });
+            return Results.Created($"/api/generations/{generation.Id}", generation);
         });
 
         // Roll the ad back (or forward) to any saved version.
@@ -229,13 +350,60 @@ public static class AdEndpoints
             return Results.Ok(ad);
         });
 
-        group.MapDelete("/{id}", (string id, AppStore store, IUserContext userContext) =>
-            store.RemoveAd(id, userContext.WorkspaceId)
-                ? Results.NoContent()
-                : Results.NotFound(new { error = $"Ad '{id}' not found." }));
+        // Delete an ad. It is the image: the generated concept goes too (so it doesn't come back as an ad), and the file is
+        // deleted unless something else still uses it. Ads made from it now point at its parent.
+        group.MapDelete("/{id}", async (string id, AppStore store, MediaStore media, IUserContext userContext, CancellationToken ct) =>
+        {
+            var ad = store.GetAd(id, userContext.WorkspaceId);
+            if (ad is null) return Results.NotFound(new { error = $"Ad '{id}' not found." });
+            if (ad.GenerationId is { } gid && ad.ConceptId is { } cid && store.GetGeneration(gid, userContext.WorkspaceId) is { } g
+                && g.Concepts.FirstOrDefault(c => c.Id == cid) is { } concept)
+            {
+                g.Concepts.Remove(concept);
+                foreach (var child in g.Concepts.Where(c => c.ParentConceptId == concept.Id)) child.ParentConceptId = concept.ParentConceptId;
+                if (g.Concepts.Count == 0) store.RemoveGeneration(gid, userContext.WorkspaceId);
+            }
+            store.RemoveAdLinks(id, userContext.WorkspaceId);
+            store.Save();
+            if (!string.IsNullOrWhiteSpace(ad.MediaUrl) && !store.IsMediaReferenced(ad.MediaUrl))
+                await media.DeleteAsync(ad.MediaUrl, ct);
+            return Results.NoContent();
+        });
 
         return app;
     }
+
+    /// <summary>A new ad made by editing another: same format and settings, the edited image, the instruction as its prompt.</summary>
+    private static Ad EditedFrom(Ad source, GeneratedMedia media, string instruction, List<ImageChatTurn> chat) => new()
+    {
+        Id = Ids.New("ad"),
+        UserId = source.UserId,
+        WorkspaceId = source.WorkspaceId,
+        Name = source.Name,
+        Platform = source.Platform,
+        Placement = source.Placement,
+        CreativeType = source.CreativeType,
+        AspectRatio = source.AspectRatio,
+        Status = AdStatus.Ready,
+        Hook = source.Hook,
+        PrimaryText = source.PrimaryText,
+        CallToAction = source.CallToAction,
+        ImageSeed = media.ImageSeed ?? source.ImageSeed,
+        Palette = [.. source.Palette],
+        Slides = source.Slides,
+        Score = source.Score,
+        MediaUrl = media.Url ?? (media.ImageSeed is null ? source.MediaUrl : null),
+        Model = media.Model,
+        ProductId = source.ProductId,
+        FolderId = source.FolderId,
+        GenerationId = source.GenerationId,
+        Prompt = TextLimits.Cut(instruction, TextLimits.Prompt),
+        ParentAdId = source.Id,
+        ModelPicked = source.ModelPicked,
+        Quality = source.Quality,
+        Chat = [.. chat.Select(t => new ImageChatTurn { Id = Ids.New("msg"), Role = t.Role, Text = t.Text, Options = t.Options, CreatedAt = t.CreatedAt })],
+        CreatedAt = DateTimeOffset.UtcNow,
+    };
 
     private static AdVersion Snapshot(Ad ad, int version, string? instruction, DateTimeOffset createdAt) => new()
     {

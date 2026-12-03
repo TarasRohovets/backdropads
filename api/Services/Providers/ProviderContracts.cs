@@ -130,7 +130,7 @@ public class ProviderRouter(
     ILogger<ProviderRouter> logger)
 {
     /// <summary>
-    /// Provider links expire (Seedance/Kling/fal ~24h) or need our key (Google file links), so every
+    /// Provider links expire (Seedance ~24h) or need our key (Google file links), so every
     /// result is copied into our own media store before it reaches the browser.
     /// </summary>
     private async Task<GeneratedMedia> PersistAsync(GeneratedMedia media, CancellationToken ct)
@@ -163,8 +163,7 @@ public class ProviderRouter(
     };
 
     private static readonly string[] DefaultImageChain = ["gpt-image-flare", "nano-banana", "mock"];
-    private static readonly string[] DefaultVideoChain = ["seedance", "gemini-omni-flash", "mock"];
-    private static readonly string[] DefaultUgcVideoChain = ["omnihuman", "seedance", "gemini-omni-flash", "mock"];
+    private static readonly string[] DefaultVideoChain = ["gemini-omni-flash", "seedance", "mock"];
 
     public async Task<GeneratedMedia> GenerateAsync(Generation generation, Concept concept, CancellationToken cancellationToken = default)
     {
@@ -183,17 +182,37 @@ public class ProviderRouter(
         // Queue: wait for a free slot so the machine never runs more than a few AI jobs at once.
         using var slot = await gate.EnterAsync(isVideo, cancellationToken);
 
+        // Edit mode (flow chat: "change the person in all 3"): change only what was asked in the existing image.
+        if (!isVideo && !string.IsNullOrWhiteSpace(generation.Brief.EditInstruction) && !string.IsNullOrWhiteSpace(generation.Brief.ReferenceCreativeUrl))
+        {
+            var edit = $"{generation.Brief.EditInstruction.Trim().TrimEnd('.')}. Change only that. Keep everything else in this image exactly " +
+                       "as it is: the same composition and framing, background, product, the other people and objects, light, colours, text and style.";
+            var edited = await editor.TryRealAsync(
+                new EditSpec(generation.Brief.ReferenceCreativeUrl, concept.ImageSeed, edit, generation.AspectRatio,
+                    PreferredProvider: EditProviderFor(generation.Model)),
+                cancellationToken);
+            if (edited is not null) return await PersistAsync(edited, cancellationToken);
+            logger.LogWarning("No edit model could edit the image.");
+            return await PlaceholderAsync(isVideo, generation.Brief, spec, cancellationToken); // the generation fails
+        }
+
         // Ecommerce core: with a product photo, image ads are built *around the real product* by an
         // edit model (Nano Banana → GPT Image) instead of generating a look-alike from text.
         if (!isVideo && !string.IsNullOrWhiteSpace(generation.Brief.ReferenceCreativeUrl)
             && ModelCatalog.PhotoInputModels.Contains(generation.Model))
         {
             var many = generation.Brief.ReferenceImageUrls.Count > 0;
-            var instruction = spec.Prompt + (many
+            var noNewText = generation.Brief.TextOnImage == true ? "" : " Add no new text; text already in the image stays.";
+            var instruction = generation.Brief.ReferenceIsEarlierResult
+                // A flow card that starts from another card's image: a new picture made from it, not a product shot.
+                ? spec.Prompt + ". Start from this image (made earlier in the same set): keep the same product, people, " +
+                  "clothing, setting, style, light and colours, exactly as they are, unless the prompt above changes them." +
+                  (many ? " The product is also shown in the next photo: keep it exactly as it is there." : "") + noNewText
+                : spec.Prompt + (many
                 ? ". Use the products exactly as they appear in the photos — same shape, label, colors and proportions. " +
-                  "Build the ad scene, lighting, background and headline around them."
+                  (generation.Brief.TextOnImage == true ? "Build the ad scene, lighting, background and headline around them." : "Build the scene, lighting and background around them. Add no new text; text already on the products stays.")
                 : ". Use the product exactly as it appears in this photo — same shape, label, colors and proportions. " +
-                  "Build the ad scene, lighting, background and headline around it.");
+                  (generation.Brief.TextOnImage == true ? "Build the ad scene, lighting, background and headline around it." : "Build the scene, lighting and background around it. Add no new text; text already on the product or in the photo stays."));
             var anchored = await editor.TryRealAsync(
                 new EditSpec(generation.Brief.ReferenceCreativeUrl, concept.ImageSeed, instruction, generation.AspectRatio,
                     ExtraImageUrls: generation.Brief.ReferenceImageUrls,
@@ -265,13 +284,8 @@ public class ProviderRouter(
     private string[] ChainFor(Generation generation)
     {
         var isVideo = generation.CreativeType == CreativeType.Video;
-        // UGC-styled video routes through the avatar model first (OmniHuman), then the scene models.
-        var isUgc = isVideo && generation.StyleId?.StartsWith("ugc", StringComparison.OrdinalIgnoreCase) == true;
-        var chainKey = !isVideo ? "AI:ImageProviderChain"
-            : isUgc ? "AI:UgcVideoProviderChain"
-            : "AI:VideoProviderChain";
-        var configured = configuration.GetSection(chainKey).Get<string[]>();
-        return configured is { Length: > 0 } ? configured : !isVideo ? DefaultImageChain : isUgc ? DefaultUgcVideoChain : DefaultVideoChain;
+        var configured = configuration.GetSection(isVideo ? "AI:VideoProviderChain" : "AI:ImageProviderChain").Get<string[]>();
+        return configured is { Length: > 0 } ? configured : isVideo ? DefaultVideoChain : DefaultImageChain;
     }
 
     /// <summary>True when the model has what it needs to run (its API key); Auto: any real model in its chain does.</summary>
@@ -330,16 +344,23 @@ public class ProviderRouter(
     private static string BuildPrompt(Generation generation, Concept concept)
     {
         var brief = generation.Brief;
+        var noText = brief.TextOnImage != true; // opt-in: none unless asked for
+        var isVideo = generation.CreativeType == CreativeType.Video;
+        var seconds = concept.Video?.DurationSeconds ?? generation.DurationSeconds;
         var parts = new List<string>
         {
-            $"{generation.AspectRatio} {generation.Platform}/{generation.Placement} ad creative for \"{brief.ProductName}\"",
+            isVideo
+                ? $"{generation.AspectRatio} {generation.Platform} video ad for \"{brief.ProductName}\"{(seconds is > 0 ? $", {seconds} seconds" : "")}{(noText ? " (no on-screen text)" : "")}"
+                : noText
+                    ? $"{generation.AspectRatio} {generation.Platform}/{generation.Placement} advertising image for \"{brief.ProductName}\" (picture only, no text)"
+                    : $"{generation.AspectRatio} {generation.Platform}/{generation.Placement} ad creative for \"{brief.ProductName}\"",
         };
         if (!string.IsNullOrWhiteSpace(brief.ProductDescription)) parts.Add(brief.ProductDescription!);
         if (!string.IsNullOrWhiteSpace(brief.DocumentNotes)) parts.Add($"From the attached documents:\n{brief.DocumentNotes}");
         if (!string.IsNullOrWhiteSpace(brief.KeyBenefit)) parts.Add($"Key benefit: {brief.KeyBenefit}");
         if (!string.IsNullOrWhiteSpace(brief.TargetAudience)) parts.Add($"Audience: {brief.TargetAudience}");
         if (!string.IsNullOrWhiteSpace(brief.Tone)) parts.Add($"Tone: {brief.Tone}");
-        if (!string.IsNullOrWhiteSpace(brief.Language)) parts.Add($"All ad text in {brief.Language}");
+        if (!noText && !string.IsNullOrWhiteSpace(brief.Language)) parts.Add($"All ad text in {brief.Language}");
         if (!string.IsNullOrWhiteSpace(brief.TargetMarket)) parts.Add($"Market: {brief.TargetMarket}");
         if (generation.Brand is { } kit && !string.IsNullOrWhiteSpace(kit.BrandName))
         {
@@ -348,11 +369,20 @@ public class ProviderRouter(
             if (!string.IsNullOrWhiteSpace(kit.Tone)) parts.Add($"Brand voice: {kit.Tone}");
             if (!string.IsNullOrWhiteSpace(kit.Guidelines)) parts.Add($"Brand guidelines: {kit.Guidelines}");
             if (!string.IsNullOrWhiteSpace(kit.Context)) parts.Add($"Brand context: {kit.Context}");
-            if (kit.Fonts.Count > 0 && !string.IsNullOrWhiteSpace(kit.Fonts[0])) parts.Add($"Typography: {string.Join(" / ", kit.Fonts.Where(f => !string.IsNullOrWhiteSpace(f)))}");
+            if (!noText && kit.Fonts.Count > 0 && !string.IsNullOrWhiteSpace(kit.Fonts[0])) parts.Add($"Typography: {string.Join(" / ", kit.Fonts.Where(f => !string.IsNullOrWhiteSpace(f)))}");
         }
-        parts.Add($"Headline on the creative: \"{concept.Hook}\"");
-        if (!string.IsNullOrWhiteSpace(brief.RequiredText)) parts.Add($"Must include the text: {brief.RequiredText}");
+        // Text is opt-in: a headline only when switched on or asked for in the prompt (AppStore.AddGeneration).
+        if (noText)
+            parts.Add(isVideo
+                ? "Add no on-screen text: no titles, captions, subtitles, price tags, logos or watermarks. Text already printed on the product stays as it is"
+                : AdText.NoTextRule);
+        else
+        {
+            parts.Add(isVideo ? $"On-screen text: \"{concept.Hook}\"" : $"Headline on the creative: \"{concept.Hook}\"");
+            if (!string.IsNullOrWhiteSpace(brief.RequiredText)) parts.Add($"Must include the text: {brief.RequiredText}");
+        }
         if (!string.IsNullOrWhiteSpace(brief.ProhibitedClaims)) parts.Add($"Never claim: {brief.ProhibitedClaims}");
         return string.Join(". ", parts.Select(p => p.TrimEnd('.')));
     }
 }
+

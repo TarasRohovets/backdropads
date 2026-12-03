@@ -13,7 +13,7 @@ import { BrandKitApi } from "@/api/brandkit.api";
 import { PLATFORMS, PLATFORM_RULES, ratioCss } from "@/lib/taxonomy";
 import type { Platform } from "@/models";
 import { cn } from "@/lib/utils";
-import { defaultModelId, findModel, modelUnitCost, snapDuration, usd } from "@/lib/catalog";
+import { defaultModelId, findModel, hasHighQuality, modelUnitCost, snapDuration, usd } from "@/lib/catalog";
 import { useCatalog } from "@/hooks/use-catalog";
 import { DurationPicker, ModelPicker } from "@/components/create/ModelPicker";
 import { Button } from "@/components/ui/button";
@@ -241,6 +241,26 @@ export function FlowInspector({ node, stepNumber, onChange, onClose, onSave, onD
           </>
         ) : (
           <>
+            {node.data.editInstruction && node.data.editSourceUrl && (
+              <div className="rounded-xl border border-iris/40 bg-iris/5 p-3">
+                <p className="text-sm font-semibold">Edits its last image</p>
+                <div className="mt-2 flex gap-3">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={node.data.editSourceUrl} alt="" className="h-16 w-16 shrink-0 rounded-lg object-cover" />
+                  <textarea
+                    value={node.data.editInstruction}
+                    maxLength={800}
+                    onChange={(e) => onChange({ editInstruction: e.target.value })}
+                    className="min-h-16 w-full resize-y rounded-lg border border-input bg-background/60 px-3 py-2 text-xs leading-relaxed outline-none focus:border-iris"
+                    aria-label="What to change in the image"
+                  />
+                </div>
+                <p className="mt-1.5 text-[11px] text-muted-foreground">The next run changes only this and keeps the rest of the picture.</p>
+                <Button type="button" size="sm" variant="ghost" className="mt-1 h-7 px-2 text-xs" onClick={() => onChange({ editInstruction: null, editSourceUrl: null })}>
+                  Make a new image from the prompt instead
+                </Button>
+              </div>
+            )}
             <div>
               <Label htmlFor="outputPrompt">What to make</Label>
               <textarea
@@ -393,6 +413,17 @@ export function FlowInspector({ node, stepNumber, onChange, onClose, onSave, onD
               </div>
             </div>
             <OutputModelFields data={node.data} onChange={onChange} />
+            <label className="flex items-start justify-between gap-4 rounded-xl border border-border bg-secondary/40 p-3">
+              <span>
+                <span className="text-sm font-semibold">Text on the image</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {node.data.textOnImage === true
+                    ? "A headline is drawn on the image. “No text” in the prompt turns it off."
+                    : "No text is added (text on the product stays). Switch on, or ask for a headline in the prompt."}
+                </span>
+              </span>
+              <Switch checked={node.data.textOnImage === true} onCheckedChange={(v) => onChange({ textOnImage: v ? true : null })} aria-label="Text on the image" />
+            </label>
             <div>
               <Label>Quality</Label>
               <div className="mt-1.5">
@@ -405,10 +436,12 @@ export function FlowInspector({ node, stepNumber, onChange, onClose, onSave, onD
                           { value: "standard", label: "Standard" },
                           { value: "high", label: <><Gem className="h-3.5 w-3.5" /> High</> },
                         ]
-                      : [
-                          { value: "standard", label: "720p" },
-                          { value: "high", label: <><Gem className="h-3.5 w-3.5" /> 1080p</> },
-                        ]
+                      : hasHighQuality(findModel(catalog.models, "video", node.data.model))
+                        ? [
+                            { value: "standard", label: "720p" },
+                            { value: "high", label: <><Gem className="h-3.5 w-3.5" /> 1080p</> },
+                          ]
+                        : [{ value: node.data.quality, label: "720p only" }]
                   }
                 />
               </div>

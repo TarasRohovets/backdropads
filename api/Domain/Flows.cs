@@ -43,6 +43,8 @@ public class FlowChatTurn
     public string Text { get; set; } = "";
     /// <summary>The version this turn produced (assistant turns that changed the flow).</summary>
     public int? Version { get; set; }
+    /// <summary>When AI asked a question instead of changing anything: the answers the user can tap.</summary>
+    public List<string>? Options { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
 }
 
@@ -99,6 +101,13 @@ public class FlowStepData
     public string? Model { get; set; }
     /// <summary>Video outputs: clip length in seconds.</summary>
     public int? DurationSeconds { get; set; }
+    /// <summary>Text on the image: true = a headline, false/null = none (text is opt-in, see AdText).</summary>
+    public bool? TextOnImage { get; set; }
+
+    /// <summary>Edit mode (set by the flow chat): the image this card edits — its last result — instead of making a new one.</summary>
+    public string? EditSourceUrl { get; set; }
+    /// <summary>What to change in EditSourceUrl ("replace the person with…"); everything else stays as it is.</summary>
+    public string? EditInstruction { get; set; }
 }
 
 public class FlowAttachment

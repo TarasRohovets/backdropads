@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Anthropic.Exceptions;
 using Anthropic.Models.Beta.Messages;
+using BackdropAds.Api.Domain;
 
 namespace BackdropAds.Api.Services;
 
@@ -17,7 +18,8 @@ public sealed record PromptBrief(
     bool HasProductPhoto,
     string? BrandName,
     IReadOnlyList<string>? BrandColors,
-    string? BrandTone);
+    string? BrandTone,
+    bool TextOnImage = false);
 
 /// <summary>The prompt, whether Claude wrote it, which model did, and what the call cost (list price).</summary>
 public sealed record WrittenPrompt(string Title, string Prompt, bool ByAi, string? Model = null, decimal CostUsd = 0);
@@ -42,8 +44,10 @@ public class PromptWriter(ClaudeText claude, ILogger<PromptWriter> logger)
         "No filler words such as masterpiece, 8k, ultra-detailed, award-winning, trending.\n" +
         "- Plain descriptive sentences, most important first. Write it in English even when the user writes in another language, " +
         "because these models follow English best; keep any words meant to appear in the ad in the user's language, in quotes.\n" +
-        "- The app adds the ad's headline and button itself. Do not write ad copy, slogans or prices into the scene. Do say where " +
-        "clean space is left for the headline (for example \"clear space in the top third for a headline\").\n" +
+        "- Text on the image is off unless the request says \"Text on the image: a headline\". Off: say plainly that no text is " +
+        "added to the image (text printed on the product stays) and leave no headline space. A headline: the app adds it, so say " +
+        "where clean space is left for it (for example \"clear space in the top third for a headline\"). Never write ad copy, " +
+        "slogans or prices into the scene yourself.\n" +
         "- Only text the user explicitly asks to show goes in, quoted exactly.\n" +
         "- Never invent facts: no prices, discounts, deadlines, numbers, reviews, awards or health claims the user did not give.\n" +
         "- No real people's names or likenesses, no other brands' names or logos, nothing unsafe.\n" +
@@ -56,7 +60,7 @@ public class PromptWriter(ClaudeText claude, ILogger<PromptWriter> logger)
 
     private const string ImageRules =
         "\n\nThis is for an IMAGE model. Write 60 to 130 words as one paragraph: the shot type and subject first, then setting " +
-        "and props, composition and where the headline space is, light, palette and mood, then camera/lens and style " +
+        "and props, composition (and the headline space, if there is a headline), light, palette and mood, then camera/lens and style " +
         "(for example \"photographed on a 50mm lens, shallow depth of field, editorial product photography\").";
 
     private const string VideoRules =
@@ -64,7 +68,7 @@ public class PromptWriter(ClaudeText claude, ILogger<PromptWriter> logger)
         "shots in order with rough timing, for example \"0-2s: …\", \"2-5s: …\". The first 2 seconds must stop the scroll: " +
         "motion or a surprising image straight away. For each shot say what moves and how the camera moves (slow push-in, " +
         "handheld, orbit, top-down). Keep it to what fits in the length. Last line: \"Audio:\" with music mood and sound effects " +
-        "(no voiceover script unless the user asked for one). Keep space for captions and the headline in the final shot.";
+        "(no voiceover script unless the user asked for one). If there is a headline, keep space for it in the final shot.";
 
     public bool Live => claude.Live;
 
@@ -117,6 +121,7 @@ public class PromptWriter(ClaudeText claude, ILogger<PromptWriter> logger)
         Line("Brand", brief.BrandName);
         if (brief.BrandColors is { Count: > 0 } colors) Line("Brand colours", string.Join(", ", colors.Take(5)));
         Line("Brand tone", brief.BrandTone);
+        text.AppendLine(brief.TextOnImage ? "Text on the image: a headline, added by the app. Say where clean space is left for it." : "Text on the image: none. Say in the prompt that no text is added to the image (no headline, words, captions, price tags or watermarks; text already printed on the product stays as it is), and leave no space for a headline.");
 
         var response = await claude.Client.Beta.Messages.Create(new MessageCreateParams
         {
@@ -164,12 +169,12 @@ public class PromptWriter(ClaudeText claude, ILogger<PromptWriter> logger)
         {
             video ? $"Short video ad: {idea}" : $"Ad photograph: {idea}",
             brief.HasProductPhoto ? "The product exactly as in the attached photo, same shape, label and colours, as the hero of the shot" : null!,
-            $"{framing}, clear space in the top third for a headline",
+            brief.TextOnImage ? $"{framing}, clear space in the top third for a headline" : $"{framing}. {AdText.NoTextRule}",
             "soft directional light, natural shadows, a clean, considered setting",
             brief.BrandColors is { Count: > 0 } c ? $"accents in {string.Join(", ", c.Take(3))}" : null!,
             brief.BrandTone is { Length: > 0 } tone ? $"mood: {tone.ToLowerInvariant()}" : null!,
             video
-                ? "0-2s: an eye-catching moving opening shot; then a slow push-in on the product; final shot holds with space for the headline. Audio: upbeat music, subtle sound effects"
+                ? $"0-2s: an eye-catching moving opening shot; then a slow push-in on the product; final shot holds{(brief.TextOnImage ? " with space for the headline" : "")}. Audio: upbeat music, subtle sound effects"
                 : "shot on a 50mm lens, shallow depth of field, editorial product photography",
         };
         var sentences = parts.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => char.ToUpperInvariant(p[0]) + p[1..]);

@@ -155,6 +155,12 @@ public sealed partial class AppStore(
     {
         // Every way in (Create, flows, templates) is cut to the text limits before any AI sees it.
         TextLimits.Apply(generation.Brief);
+        // Text on the image is opt-in: "no text" in the prompt always wins; asking for text (or giving the words) turns it on.
+        var brief = generation.Brief;
+        if (AdText.WantsNoText(brief.ProductDescription))
+            brief.TextOnImage = false;
+        else if (brief.TextOnImage is null && (AdText.WantsText(brief.ProductDescription) || !string.IsNullOrWhiteSpace(brief.RequiredText)))
+            brief.TextOnImage = true;
         WriteGeneration(generation); // pollers (other requests, the flow runner) see it right away
         return Retrack(generation, generation.Id, WriteGeneration);
     }
@@ -263,6 +269,7 @@ public sealed partial class AppStore(
             }
         }
         Save();
+        EnsureAds(generation); // each finished image or video is an ad of its own
     }
 
     /// <summary>
@@ -303,6 +310,103 @@ public sealed partial class AppStore(
     public List<Ad> ListAds(string workspaceId) =>
         [.. LoadDocs<Ad>("SELECT data::text FROM backdropads.ads WHERE workspace_id = @workspaceId ORDER BY created_at DESC", new { workspaceId })
             .Select(a => Track(a, a.Id, WriteAd))];
+
+    /// <summary>
+    /// One image or video = one ad: every finished concept of a generation gets its ad (made once, never changed).
+    /// Idempotent. An ad saved before this rule (same file, no concept link) is adopted instead of duplicated. Edits
+    /// point at the ad they were made from; a generation started from an ad with a changed prompt points at that ad.
+    /// </summary>
+    /// <param name="madeAt">When the newest concept was made (an edit just now); null = the generation's time.</param>
+    /// <param name="known">The workspace's ads, when the caller already has them (backfill).</param>
+    public void EnsureAds(Generation g, DateTimeOffset? madeAt = null, List<Ad>? known = null)
+    {
+        if (g.Status != GenerationStatus.Completed || g.Concepts.All(c => c.AdId is not null)
+            || string.IsNullOrEmpty(g.WorkspaceId) || string.IsNullOrEmpty(g.UserId)) return;
+        var ads = known;
+        var byConcept = g.Concepts.ToDictionary(c => c.Id);
+        foreach (var c in g.Concepts.OrderBy(c => c.Version))
+        {
+            if (c.AdId is not null) continue;
+            ads ??= ListAds(g.WorkspaceId);
+            var ad = ads.FirstOrDefault(a => a.ConceptId == c.Id)
+                     ?? ads.FirstOrDefault(a => a.ConceptId is null && a.GenerationId is null
+                                                && (c.MediaUrl is not null ? a.MediaUrl == c.MediaUrl : a.MediaUrl is null && a.ImageSeed == c.ImageSeed));
+            var parent = c.ParentConceptId is { } p && byConcept.TryGetValue(p, out var pc) ? pc.AdId : g.SourceAdId;
+            if (ad is null)
+            {
+                ad = AddAd(new Ad
+                {
+                    Id = Ids.New("ad"),
+                    UserId = g.UserId,
+                    WorkspaceId = g.WorkspaceId,
+                    Name = TextLimits.Cut(g.Brief.ProductName, TextLimits.Name) is { Length: > 0 } n ? n : "Ad",
+                    Platform = g.Platform,
+                    Placement = g.Placement,
+                    CreativeType = c.CreativeType,
+                    AspectRatio = c.AspectRatio,
+                    Status = AdStatus.Ready,
+                    Hook = c.Hook,
+                    PrimaryText = c.PrimaryText,
+                    CallToAction = c.CallToAction,
+                    ImageSeed = c.ImageSeed,
+                    Palette = [.. c.Palette],
+                    Video = c.Video,
+                    Slides = c.Slides,
+                    Score = c.Score,
+                    MediaUrl = c.MediaUrl,
+                    Model = c.Model,
+                    ProductId = g.ProductId,
+                    CreatedAt = c.Version == 1 || madeAt is null ? g.CreatedAt.AddMilliseconds(c.Version) : madeAt.Value,
+                });
+                ads.Add(ad);
+            }
+            ad.GenerationId = g.Id;
+            ad.ConceptId = c.Id;
+            ad.Prompt ??= TextLimits.Cut(c.EditInstruction ?? g.Brief.ProductDescription ?? g.Brief.ProductName, TextLimits.Prompt);
+            ad.ParentAdId ??= parent;
+            ad.ModelPicked ??= g.Model;
+            ad.Quality ??= g.Quality;
+            ad.DurationSeconds ??= c.Video?.DurationSeconds ?? g.DurationSeconds;
+            c.AdId = ad.Id;
+            WriteAd(ad);
+        }
+        WriteGeneration(g);
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> AdsBackfilled = new();
+
+    /// <summary>
+    /// Once per workspace and process: images and videos made before "one image = one ad" get their ads, so My Ads
+    /// shows everything ever generated. New work gets its ad when it finishes.
+    /// </summary>
+    public void BackfillAds(string workspaceId)
+    {
+        if (!AdsBackfilled.TryAdd(workspaceId, true)) return;
+        var generations = LoadDocs<Generation>(
+            "SELECT data::text FROM backdropads.generations WHERE workspace_id = @workspaceId AND status = 'Completed' ORDER BY created_at",
+            new { workspaceId }).Select(TrackGeneration).ToList();
+        var ads = ListAds(workspaceId);
+        foreach (var g in generations) EnsureAds(g, known: ads);
+    }
+
+    /// <summary>Deletes an ad and lets the ads made from it point at its own parent instead (the chain stays whole).</summary>
+    public void RemoveAdLinks(string adId, string workspaceId)
+    {
+        var ad = GetAd(adId, workspaceId);
+        foreach (var child in ListAds(workspaceId).Where(a => a.ParentAdId == adId))
+        {
+            child.ParentAdId = ad?.ParentAdId;
+            WriteAd(child);
+        }
+        RemoveAd(adId, workspaceId);
+    }
+
+    /// <summary>The ad a concept is, or null.</summary>
+    public Ad? AdForConcept(Generation g, Concept c)
+    {
+        EnsureAds(g);
+        return c.AdId is { } id ? GetAd(id, g.WorkspaceId) : null;
+    }
 
     public bool RemoveAd(string id, string workspaceId)
     {
@@ -494,6 +598,55 @@ public sealed partial class AppStore(
         return true;
     }
 
+    // ---- Image / video analyses (Analyze image) -------------------------------------
+
+    public void SaveAnalysis(MediaAnalysis a) =>
+        UpsertDoc("media_analyses", "created_at", a.Id, a.WorkspaceId, a.UserId, a.CreatedAt, a);
+
+    /// <summary>Newest first.</summary>
+    public List<MediaAnalysis> ListAnalyses(string workspaceId) =>
+        LoadDocs<MediaAnalysis>("SELECT data::text FROM backdropads.media_analyses WHERE workspace_id = @workspaceId ORDER BY created_at DESC LIMIT 500",
+            new { workspaceId }).Select(a => { a.WorkspaceId = workspaceId; return a; }).ToList();
+
+    public MediaAnalysis? GetAnalysis(string id, string workspaceId)
+    {
+        var row = Db.QuerySingleOrDefault<(string Data, string UserId)?>(
+            "SELECT data::text AS Data, user_id AS UserId FROM backdropads.media_analyses WHERE id = @id AND workspace_id = @workspaceId",
+            new { id, workspaceId });
+        if (row is not { } r) return null;
+        var a = JsonColumns.Deserialize<MediaAnalysis>(r.Data);
+        a.WorkspaceId = workspaceId;
+        a.UserId = r.UserId;
+        return a;
+    }
+
+    // ---- Ad copy (captions and ad text written for an image) ---------------------------------
+
+    public void SaveCopy(AdCopy c) => UpsertDoc("ad_copies", "created_at", c.Id, c.WorkspaceId, c.UserId, c.CreatedAt, c);
+
+    /// <summary>Newest first.</summary>
+    public List<AdCopy> ListCopies(string workspaceId) =>
+        LoadDocs<AdCopy>("SELECT data::text FROM backdropads.ad_copies WHERE workspace_id = @workspaceId ORDER BY created_at DESC LIMIT 1000",
+            new { workspaceId }).Select(c => { c.WorkspaceId = workspaceId; return c; }).ToList();
+
+    public AdCopy? GetCopy(string id, string workspaceId)
+    {
+        var row = Db.QuerySingleOrDefault<(string Data, string UserId)?>(
+            "SELECT data::text AS Data, user_id AS UserId FROM backdropads.ad_copies WHERE id = @id AND workspace_id = @workspaceId",
+            new { id, workspaceId });
+        if (row is not { } r) return null;
+        var c = JsonColumns.Deserialize<AdCopy>(r.Data);
+        c.WorkspaceId = workspaceId;
+        c.UserId = r.UserId;
+        return c;
+    }
+
+    public bool RemoveCopy(string id, string workspaceId) =>
+        Db.Execute("DELETE FROM backdropads.ad_copies WHERE id = @id AND workspace_id = @workspaceId", new { id, workspaceId }) > 0;
+
+    public bool RemoveAnalysis(string id, string workspaceId) =>
+        Db.Execute("DELETE FROM backdropads.media_analyses WHERE id = @id AND workspace_id = @workspaceId", new { id, workspaceId }) > 0;
+
     // ---- Saved prompts -------------------------------------------------------
 
     /// <summary>Most recently used (or edited) first.</summary>
@@ -660,3 +813,4 @@ public sealed partial class AppStore(
         return Retrack(kit, KitKey(workspaceId, "primary"), write);
     }
 }
+

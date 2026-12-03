@@ -51,15 +51,27 @@ This repository is the whole app. One command starts it. There is no account to 
   prompt: "put the serum from image 1 next to the cream from image 2".
 - **Sized for every platform.** Pick the platform and placement (feed, story, reel, short, pin, display) and
   the ad comes out in the right shape.
-- **Pick the model.** Nano Banana, GPT Image, Gemini Omni, Seedance, Kling, FLUX and more, each with its
-  estimated cost shown before you generate.
+- **Pick the model.** Nano Banana, Nano Banana Pro and GPT Image for images; Gemini Omni (the default) and Seedance
+  for video. Each shows its estimated cost before you generate.
+- **Photos in video.** Attach photos to a video and say in the prompt how to use them: as the person, the product,
+  the scene or the first frame. They go to Gemini Omni and Seedance as reference images.
 - **No silent swaps.** If the model you picked isn't responding, you're offered a working one. You choose.
 - **Upload library.** Every photo, PDF and text file you upload stays available for the next ad. PDFs and text
   are read by Claude first, so only the relevant facts reach the image or video prompt.
-- **Refine with a sentence.** "Make the background darker." Every version is kept.
+- **Every image is an ad, and stays as it was made.** My Ads holds everything you generate. Each ad keeps the prompt
+  and settings that made it. Change the prompt, or say "make the background darker" in the chat under the image,
+  and you get a new ad that points back to the one it was made from.
+- **Ad copy.** Pick an ad (or drop any image or video), choose where it runs (Instagram, TikTok, Facebook, LinkedIn,
+  X, Pinterest, Shopify, Google Ads), and Claude writes the caption or ad text within that platform's limits, with
+  hashtags if you want them. The copy is saved with the ad.
+- **Analyze image.** Drop an image or a short video and Claude describes what is in it (subjects, setting, light,
+  style, camera, text, and a timeline for videos) and writes a prompt that recreates the look. Use it in Create or as
+  a card in a flow.
+- **History.** Everything you made, in one table: images, videos, flow runs, prompts, analyses and copy.
 - **Prompts.** Write a rough idea and "Improve with AI" rewrites it the way image and video models follow best. Or
   ask for a set ("I need 3 photos: x, y, z") written for the model you pick, then generate the whole set in a flow or
-  use one prompt in Create. Save the prompts that work. Pick Claude Sonnet, Opus or Fable for the writing.
+  use one prompt in Create. Save the prompts that work, and pick saved prompts or analyses straight from the flow
+  chat. Pick Claude Sonnet, Opus or Fable for the writing.
 - **Folders and versions.** Sort saved ads into folders (and folders inside folders), and label versions (v1, v2…)
   right on the ad card.
 - **Brand kits and workspaces.** One workspace per brand, project or client, each with its own colors, voice and ads.
@@ -83,8 +95,9 @@ You pay the AI providers, nothing else. Estimates at list prices:
 | Image | GPT Image 2.6 Flare | $0.05 to $0.21 per image |
 | Image | Nano Banana Pro | $0.13 per image |
 | Video | Gemini Omni 1.2 Flash | $0.07 to $0.10 per second |
-| Video | Kling 3.0 | $0.08 to $0.17 per second |
+| Video | Seedance 2.5 Flash | $0.15 per second (720p) |
 | Video | Seedance 2.5 | $0.23 to $0.57 per second |
+| Text | Analyze image / Ad copy (Claude Opus) | about $0.06 to $0.11 each |
 
 The app shows the estimate for every model before you generate. Your provider's invoice is the truth.
 
@@ -112,11 +125,9 @@ Add the keys you have to `.env`. A provider without a key is skipped. **Settings
 | Provider | `.env` key | Powers |
 |---|---|---|
 | [Google Gemini API](https://aistudio.google.com/apikey) | `GOOGLE_API_KEY` | Nano Banana, Nano Banana Pro, Gemini Omni video |
-| [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | GPT Image Flare and Sunburst, image edits, voiceover |
-| [Anthropic](https://platform.claude.com/settings/keys) | `ANTHROPIC_API_KEY` | Claude Sonnet 5.5 for text work: reading the PDFs and text files you attach |
-| [BytePlus ModelArk](https://console.byteplus.com/ark) | `SEEDANCE_API_KEY` | Seedance video |
-| [Kling](https://app.klingai.com/global/dev) | `KLING_ACCESS_KEY`, `KLING_SECRET_KEY` | Kling video |
-| [fal](https://fal.ai/dashboard/keys) | `FAL_API_KEY` | Seedream, FLUX, Wan, OmniHuman |
+| [OpenAI](https://platform.openai.com/api-keys) | `OPENAI_API_KEY` | GPT Image Flare, image edits |
+| [Anthropic](https://platform.claude.com/settings/keys) | `ANTHROPIC_API_KEY` | Claude for text work: reading attached files, prompts, flow chat, Analyze image, Ad copy |
+| [BytePlus ModelArk](https://console.byteplus.com/ark) | `SEEDANCE_API_KEY` | Seedance 2.5 and 2.5 Flash video (activate the models in the ModelArk console first) |
 
 One key is enough to start. A Google key alone covers images and video. Add an Anthropic key if you attach
 PDFs or text files: Claude reads them, and without the key they are not read.
@@ -127,9 +138,9 @@ AI providers ship new model versions every few weeks and switch old ones off. Ba
 
 - **A weekly check** asks each provider whether the models you use still exist and shows the result in
   **Settings → System**. It only reports.
-- **Update models** (the button at the top of that page) asks OpenAI, Google, Anthropic and fal for the newest version of
+- **Update models** (the button at the top of that page) asks OpenAI, Google and Anthropic for the newest version of
   every model and switches to it. It's free, takes a few seconds, and **Use built-in versions** undoes it.
-  BytePlus and Kling have no model listing, so those two are updated with the app.
+  BytePlus has no model listing, so Seedance is updated with the app.
 
 ![Settings: the Update models button, usage and API key status](docs/screenshots/settings.png)
 

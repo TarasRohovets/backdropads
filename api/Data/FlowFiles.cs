@@ -23,7 +23,7 @@ public static class FlowFiles
         ("gpt-image-flare", "gpt-image-2.5"), ("gpt-image-sunburst", "gpt-image-2"), ("nano-banana", "nano-banana-2"),
         ("seedance", "seedance-2.0"), ("seedance-flash", "seedance-2.0-fast"), ("kling", "kling-3.0"),
         ("seedream", "seedream-5"), ("seedream-flash", "seedream-4.5"), ("flux", "flux-2-pro"), ("wan", "wan-2.6"),
-        ("omnihuman", "omnihuman-1.5"),
+        ("omnihuman", "omnihuman-1.5"), ("seedance", "seedance-2.5"), ("seedance-flash", "seedance-2.5-flash"),
     ];
 
     public sealed record Imported(string Name, List<FlowNode> Nodes, List<FlowEdge> Edges);
@@ -108,6 +108,7 @@ public static class FlowFiles
             BrandKitId = string.Equals(data.BrandKitId, "none", StringComparison.OrdinalIgnoreCase) ? "none" : "primary",
             Model = KnownModel(isVideo ? ModelKind.Video : ModelKind.Image, data.Model),
             DurationSeconds = data.DurationSeconds is > 0 and <= 60 ? data.DurationSeconds : null,
+            TextOnImage = data.TextOnImage,
         };
     }
 

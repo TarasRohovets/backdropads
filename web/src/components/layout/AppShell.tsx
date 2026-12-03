@@ -3,7 +3,7 @@
 import { BrandMark } from "@/components/shared/BrandMark";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ANALYZE_ENABLED } from "@/lib/features";
+import { ANALYZE_ENABLED, TEMPLATES_ENABLED } from "@/lib/features";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,9 +15,11 @@ import {
   ImageUp,
   Menu,
   Palette,
+  ScanEye,
   ScrollText,
   Settings,
   Sparkles,
+  Type,
   WandSparkles,
   Workflow,
 } from "lucide-react";
@@ -44,6 +46,8 @@ const NAV: { section?: string; items: NavItem[] }[] = [
       { href: "/create", label: "Create", icon: WandSparkles, accent: "iris" },
       { href: "/flows", label: "Flows", icon: Workflow, accent: "iris" },
       { href: "/prompts", label: "Prompts", icon: ScrollText },
+      { href: "/copy", label: "Ad copy", icon: Type },
+      { href: "/image-analysis", label: "Analyze image", icon: ScanEye },
     ],
   },
   {
@@ -51,7 +55,7 @@ const NAV: { section?: string; items: NavItem[] }[] = [
     items: [
       { href: "/ads", label: "My Ads", icon: Images },
       { href: "/uploads", label: "Uploads", icon: ImageUp },
-      { href: "/templates", label: "Templates", icon: LibraryBig },
+      ...(TEMPLATES_ENABLED ? [{ href: "/templates", label: "Templates", icon: LibraryBig }] : []),
       { href: "/brand-kit", label: "Brand Kit", icon: Palette },
       { href: "/history", label: "History", icon: History },
     ],
@@ -71,11 +75,11 @@ function isActive(pathname: string, href: string) {
   return pathname.startsWith(href);
 }
 
-function Logo() {
+function Logo({ textClassName }: { textClassName?: string }) {
   return (
-    <Link href="/dashboard" className="flex items-center gap-2.5 px-2">
+    <Link href="/dashboard" className="flex items-center gap-2.5 px-2" aria-label="BackdropAds dashboard">
       <BrandMark className="h-8 w-8 shrink-0" />
-      <span className="font-display text-lg font-bold tracking-tight text-foreground">
+      <span className={cn("font-display text-lg font-bold tracking-tight text-foreground", textClassName)}>
         BackdropAds
       </span>
     </Link>
@@ -95,10 +99,10 @@ function SidebarCtas({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function NavLinks({ pathname, onNavigate }: { pathname: string; onNavigate?: () => void }) {
+function NavLinks({ pathname, onNavigate, className }: { pathname: string; onNavigate?: () => void; className?: string }) {
   const groups = NAV;
   return (
-    <nav className="flex flex-1 flex-col gap-5 overflow-y-auto scrollbar-thin px-3 py-5">
+    <nav className={cn("flex flex-1 flex-col gap-5 overflow-y-auto scrollbar-thin px-3 py-5", className)}>
       {groups.map((group, gi) => (
         <Fragment key={gi}>
         <div className="space-y-0.5">
@@ -217,7 +221,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <Menu className="h-5 w-5" />
               </Button>
             </SheetTrigger>
-            <SheetContent side="left" className="w-64 border-sidebar-border bg-sidebar p-0">
+            {/* Phones: the whole drawer scrolls (nav + usage card are taller than a small screen). */}
+            <SheetContent
+              side="left"
+              className="flex h-dvh w-64 flex-col gap-0 overflow-y-auto overscroll-contain border-sidebar-border bg-sidebar p-0"
+            >
               <SheetTitle className="sr-only">Navigation</SheetTitle>
               <div className="flex h-16 items-center border-b border-sidebar-border px-4">
                 <Logo />
@@ -226,13 +234,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <WorkspaceSwitcher />
               </div>
               <SidebarCtas onNavigate={() => setMobileOpen(false)} />
-              <NavLinks pathname={pathname} onNavigate={() => setMobileOpen(false)} />
+              <NavLinks pathname={pathname} onNavigate={() => setMobileOpen(false)} className="flex-none overflow-visible" />
               <UsageCard />
             </SheetContent>
           </Sheet>
 
+          {/* Narrow phones: the mark alone, so the Create button stays on screen. */}
           <div className="lg:hidden">
-            <Logo />
+            <Logo textClassName="max-[419px]:hidden" />
           </div>
 
           <div className="ml-auto flex items-center gap-2">

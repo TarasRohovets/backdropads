@@ -66,7 +66,7 @@ export interface SystemInfo {
   modelsUpdated: boolean;
   lastCheck: ModelCheckReport | null;
   nextWeeklyCheckAfter: string | null;
-  chains: { image: string[]; imageEdit: string[]; video: string[]; ugcVideo: string[] };
+  chains: { image: string[]; imageEdit: string[]; video: string[] };
 }
 
 /** One model that "Update models" moved to a newer version. */

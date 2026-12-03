@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { Brief, Concept, CreativeType, Generation, Placement, Platform } from "@/models";
+import type { Brief, Concept, CreativeType, Generation, ImageChatTurn, Placement, Platform } from "@/models";
 
 export interface CreateGenerationRequest {
   platform: Platform;
@@ -45,6 +45,15 @@ export const GenerationsApi = {
   /** Refine loop: edit one concept with an instruction → new version concept. */
   refineConcept: async (generationId: string, conceptId: string, instruction: string): Promise<Concept> => {
     const res = await api.post<Concept>(`/generations/${generationId}/concepts/${conceptId}/refine`, { instruction });
+    return res.data;
+  },
+  /** The chat under one image: AI writes the edit (or asks first) and runs it → a new version. */
+  chatConcept: async (
+    generationId: string,
+    conceptId: string,
+    body: { message: string; textModel?: string }
+  ): Promise<{ reply: string; options?: string[] | null; concept: Concept | null; chat: ImageChatTurn[]; byAi: boolean; model?: string | null }> => {
+    const res = await api.post(`/generations/${generationId}/concepts/${conceptId}/chat`, body);
     return res.data;
   },
   /** Delete one generated image/video (one version). `generationDeleted` when it was the last one. */

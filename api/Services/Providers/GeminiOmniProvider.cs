@@ -31,12 +31,21 @@ public class GeminiOmniProvider(IHttpClientFactory httpClientFactory, IConfigura
         var client = httpClientFactory.CreateClient();
         client.Timeout = CallTimeout;
 
+        // Attached photos go in as reference images, before the prompt; the model works out from the prompt how to use
+        // them (subject reference, first frame, scene). Text alone stays a plain string.
+        var images = await VideoReferences.ReadAsync(mediaStore, brief, cancellationToken);
+        object input = images.Count == 0
+            ? spec.Prompt
+            : images.Select(i => (object)new { type = "image", data = Convert.ToBase64String(i.Bytes), mime_type = i.MimeType })
+                .Append(new { type = "text", text = spec.Prompt + VideoReferences.Note(images.Count, atNames: false) })
+                .ToArray();
+
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{BaseUrl}/interactions");
         request.Headers.Add("x-goog-api-key", apiKey);
         request.Content = JsonContent.Create(new
         {
             model = ModelId,
-            input = spec.Prompt,
+            input,
             response_format = new
             {
                 type = "video",

@@ -11,6 +11,7 @@ import type { Ad } from "@/models";
 import { AdsApi } from "@/api/ads.api";
 import { placementLabel, scoreTone } from "@/lib/taxonomy";
 import { CreativePreview } from "@/components/creative/CreativePreview";
+import { DownloadButton } from "@/components/shared/DownloadButton";
 import { PlatformChip } from "@/components/shared/PlatformChip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -89,6 +90,13 @@ export function AdCard({ ad, versionPicker, showFolder }: { ad: Ad; versionPicke
           mediaUrl={ad.mediaUrl}
         />
       </Link>
+      <DownloadButton
+        variant="overlay"
+        url={ad.mediaUrl}
+        video={ad.creativeType === "video"}
+        name={ad.versionTag ? `${ad.name} ${ad.versionTag}` : ad.name}
+        className="absolute right-5 top-5 z-10 transition-opacity focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+      />
 
       <div className="mt-3 flex items-start justify-between gap-2">
         <div className="min-w-0">

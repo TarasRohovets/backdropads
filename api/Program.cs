@@ -92,21 +92,15 @@ builder.Services.AddSingleton<RateLimitService>();
 
 // AI providers: adapters without an API key are skipped. "Auto" walks the chains in appsettings (AI:*ProviderChain);
 // a model the user picks runs alone — if it fails, they're offered a working alternative instead of a silent swap.
+// Three providers: OpenAI, Google and BytePlus (fal and Kling left the menu in Dec 2026; their ids map to a replacement).
 builder.Services.AddSingleton<MediaStore>();
 builder.Services.AddSingleton<IImageModelProvider, GptImageFlareProvider>();
-builder.Services.AddSingleton<IImageModelProvider, GptImageSunburstProvider>();
 builder.Services.AddSingleton<IImageModelProvider, NanoBananaProvider>();
 builder.Services.AddSingleton<IImageModelProvider, NanoBananaProProvider>();
-builder.Services.AddSingleton<IImageModelProvider, SeedreamProvider>();
-builder.Services.AddSingleton<IImageModelProvider, SeedreamFlashProvider>();
-builder.Services.AddSingleton<IImageModelProvider, FluxProvider>();
 builder.Services.AddSingleton<IImageModelProvider, MockImageProvider>();
-builder.Services.AddSingleton<IVideoModelProvider, OmniHumanProvider>();
 builder.Services.AddSingleton<IVideoModelProvider, SeedanceProvider>();
 builder.Services.AddSingleton<IVideoModelProvider, SeedanceFlashProvider>();
 builder.Services.AddSingleton<IVideoModelProvider, GeminiOmniProvider>();
-builder.Services.AddSingleton<IVideoModelProvider, KlingProvider>();
-builder.Services.AddSingleton<IVideoModelProvider, WanProvider>();
 builder.Services.AddSingleton<IVideoModelProvider, MockVideoProvider>();
 builder.Services.AddSingleton<AiGate>();
 builder.Services.AddSingleton<ProviderRouter>();
@@ -128,11 +122,15 @@ builder.Services.AddSingleton<FlowRunner>();
 // Text work goes to Claude only (AI:Anthropic:TextModel). Today that is reading PDFs / text attachments
 // before any image/video prompt.
 builder.Services.AddSingleton<ClaudeText>();
-// Claude text work you ask for: "Improve with AI", prompt sets, "Create with AI" and the chat inside a flow.
+// Claude text work you ask for: "Improve with AI", prompt sets, "Create with AI", the chat inside a flow and under an
+// image, "Analyze image" and "Ad copy".
 builder.Services.AddSingleton<PromptWriter>();
 builder.Services.AddSingleton<AiTextGate>();
 builder.Services.AddSingleton<FlowComposer>();
 builder.Services.AddSingleton<FlowEditor>();
+builder.Services.AddSingleton<ImageChat>();
+builder.Services.AddSingleton<MediaAnalyzer>();
+builder.Services.AddSingleton<CaptionWriter>();
 builder.Services.AddSingleton<DocumentReader>();
 // Settings → System: usage numbers + the weekly model availability report (report only, never switches models).
 builder.Services.AddSingleton<UsageQueries>();
@@ -149,12 +147,14 @@ await app.InitializeDatabaseAsync();
 
 app.UseCors();
 // JSON bodies are small by nature (a brief, a prompt, a flow): cap them at 1 MB so nobody can post megabytes of text.
-// File uploads are multipart and keep their own limits (UploadEndpoints).
+// File uploads are multipart and keep their own limits (UploadEndpoints). Analyze image and Ad copy carry video frames
+// as JSON (up to 8 small JPEGs), so they get 8 MB.
 app.Use(async (context, next) =>
 {
     if (context.Request.ContentType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) == true
         && context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
-        size.MaxRequestBodySize = 1024 * 1024;
+        size.MaxRequestBodySize = context.Request.Path.StartsWithSegments("/api/media-analyses") || context.Request.Path.StartsWithSegments("/api/ad-copy")
+            ? 8 * 1024 * 1024 : 1024 * 1024;
     await next();
 });
 app.UseRateLimiter();
@@ -173,12 +173,15 @@ app.MapGet("/health", (AppStore store) =>
         : Results.Json(new { status = "database unavailable" }, statusCode: 503)).WithTags("Health");
 
 // Stored media (folder storage): /media/{folder}/{file}, with range requests so videos can seek.
-app.MapGet("/media/{**name}", (string name, MediaStore media, HttpContext http) =>
+// ?download={file name} saves it as a file instead of showing it (MediaStore.DownloadUrl).
+app.MapGet("/media/{**name}", (string name, string? download, MediaStore media, HttpContext http) =>
 {
     if (media.Locate(name) is not { } file) return Results.NotFound();
     http.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
     http.Response.Headers.XContentTypeOptions = "nosniff";
-    return Results.File(file.Path, file.ContentType, enableRangeProcessing: true);
+    var fileName = string.IsNullOrWhiteSpace(download) ? null
+        : System.Text.RegularExpressions.Regex.Replace(download, @"[^A-Za-z0-9._-]+", "-") is { Length: > 0 and <= 120 } safe ? safe : null;
+    return Results.File(file.Path, file.ContentType, fileDownloadName: fileName, enableRangeProcessing: true);
 }).ExcludeFromDescription();
 
 // Every API endpoint saves its tracked changes before the response goes out.
@@ -188,6 +191,8 @@ api.MapGenerationEndpoints();
 api.MapAdEndpoints();
 api.MapFolderEndpoints();
 api.MapPromptEndpoints();
+api.MapMediaAnalysisEndpoints();
+api.MapAdCopyEndpoints();
 // "Analyze an ad" is hidden until it has a real implementation: today the service only writes placeholder
 // text and never looks at the ad. Re-enable together with ANALYZE_ENABLED in web/src/lib/features.ts.
 // api.MapRoastEndpoints();

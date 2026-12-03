@@ -17,7 +17,7 @@ public sealed record ModelUpdateResult(
 /// "Update models": asks each provider which models it offers right now (free listing calls, nothing is generated),
 /// finds the newest version of every model family the app uses, and saves it as the setting to use from now on.
 /// It only ever moves forward inside the same family (GPT Image Flare 2.6 → 2.7, Nano Banana 2.1 → 2.2), or off a
-/// version the provider no longer lists. Providers without a listing API (BytePlus, Kling) are reported, not guessed.
+/// version the provider no longer lists. BytePlus (Seedance) has no listing API, so it is reported, not guessed.
 /// </summary>
 public partial class ModelUpdater(
     IConfiguration configuration,
@@ -30,13 +30,12 @@ public partial class ModelUpdater(
     private sealed record Family(
         string Id,            // catalog / probe id ("gpt-image-flare"); null-like "" = no display name to keep
         string Label,         // family name without a version ("GPT Image Flare")
-        string Provider,      // OpenAI | Google | Anthropic | fal
+        string Provider,      // OpenAI | Google | Anthropic
         string SettingKey,    // AI:OpenAI:FlareModel
         string Default,       // version that ships with the app
         Regex Pattern,        // matches a member; group 1 = version
         bool MatchDisplayName = false,
-        string? NameFormat = null,   // "GPT Image {0} Flare"; null = use the provider's own display name
-        string? Query = null);       // fal: search term
+        string? NameFormat = null);  // "GPT Image {0} Flare"; null = use the provider's own display name
 
     private sealed record Listed(string Id, string DisplayName);
 
@@ -46,26 +45,15 @@ public partial class ModelUpdater(
     [GeneratedRegex(@"^gemini-(\d+(?:\.\d+)?)-pro-image$")] private static partial Regex NanoBananaPro();
     [GeneratedRegex(@"^gemini-omni-(\d+(?:\.\d+)?)-flash$")] private static partial Regex OmniFlash();
     [GeneratedRegex(@"^claude-sonnet-(\d+(?:-\d{1,2})?)$")] private static partial Regex ClaudeSonnet(); // not the dated ids
-    [GeneratedRegex(@"^bytedance/seedream/v(\d+(?:\.\d+)?)(?:/pro)?/text-to-image$")] private static partial Regex Seedream();
-    [GeneratedRegex(@"^bytedance/seedream/v(\d+(?:\.\d+)?)/flash/text-to-image$")] private static partial Regex SeedreamFlash();
-    [GeneratedRegex(@"^blackforestlabs/flux-(\d+(?:\.\d+)?)/text-to-image$")] private static partial Regex Flux();
-    [GeneratedRegex(@"^alibaba/wan-(\d+(?:\.\d+)?)/text-to-video$")] private static partial Regex Wan();
-    [GeneratedRegex(@"^bytedance/omnihuman/v(\d+(?:\.\d+)?)$")] private static partial Regex OmniHuman();
 
     private static readonly Family[] Families =
     [
         new("gpt-image-flare", "GPT Image Flare", "OpenAI", "AI:OpenAI:FlareModel", ModelDefaults.OpenAiFlare, OpenAiFlare(), NameFormat: "GPT Image {0} Flare"),
-        new("gpt-image-sunburst", "GPT Image Sunburst", "OpenAI", "AI:OpenAI:SunburstModel", ModelDefaults.OpenAiSunburst, OpenAiSunburst(), NameFormat: "GPT Image {0} Sunburst"),
         new("", "GPT Image edit", "OpenAI", "AI:OpenAI:EditModel", ModelDefaults.OpenAiEdit, OpenAiSunburst()),
         new("nano-banana", "Nano Banana", "Google", "AI:Google:ImageModel", ModelDefaults.GoogleImage, NanoBanana(), MatchDisplayName: true),
         new("nano-banana-pro", "Nano Banana Pro", "Google", "AI:Google:ImageProModel", ModelDefaults.GoogleImagePro, NanoBananaPro(), NameFormat: "Nano Banana Pro"),
         new("gemini-omni-flash", "Gemini Omni Flash", "Google", "AI:Google:VideoModel", ModelDefaults.GoogleVideo, OmniFlash()),
         new("", "Document reader", "Anthropic", "AI:Anthropic:TextModel", ModelDefaults.ClaudeText, ClaudeSonnet()),
-        new("seedream", "Seedream", "fal", "AI:Fal:Apps:seedream", ModelDefaults.FalSeedream, Seedream(), NameFormat: "Seedream {0}", Query: "seedream"),
-        new("seedream-flash", "Seedream Flash", "fal", "AI:Fal:Apps:seedream-flash", ModelDefaults.FalSeedreamFlash, SeedreamFlash(), NameFormat: "Seedream {0} Flash", Query: "seedream"),
-        new("flux", "FLUX", "fal", "AI:Fal:Apps:flux", ModelDefaults.FalFlux, Flux(), NameFormat: "FLUX {0}", Query: "flux"),
-        new("wan", "Wan", "fal", "AI:Fal:Apps:wan", ModelDefaults.FalWan, Wan(), NameFormat: "Wan {0}", Query: "wan"),
-        new("omnihuman", "OmniHuman", "fal", "AI:Fal:Apps:omnihuman", ModelDefaults.FalOmniHuman, OmniHuman(), NameFormat: "OmniHuman {0}", Query: "omnihuman"),
     ];
 
     public async Task<ModelUpdateResult> RunAsync(CancellationToken ct = default)
@@ -77,15 +65,15 @@ public partial class ModelUpdater(
 
         foreach (var group in Families.GroupBy(f => f.Provider))
         {
-            Dictionary<string, List<Listed>> lists; // fal: one list per search term; others: one list under ""
+            List<Listed>? listed;
             try
             {
-                lists = group.Key switch
+                listed = group.Key switch
                 {
-                    "OpenAI" => Has("AI:OpenAI:ApiKey") ? new() { [""] = await OpenAiModelsAsync(ct) } : [],
-                    "Google" => Has("AI:Google:ApiKey") ? new() { [""] = await GoogleModelsAsync(ct) } : [],
-                    "Anthropic" => claude.HasKey ? new() { [""] = await ClaudeModelsAsync(ct) } : [],
-                    _ => Has("AI:Fal:ApiKey") ? await FalModelsAsync(group.Select(f => f.Query!).Distinct(), ct) : [],
+                    "OpenAI" => Has("AI:OpenAI:ApiKey") ? await OpenAiModelsAsync(ct) : null,
+                    "Google" => Has("AI:Google:ApiKey") ? await GoogleModelsAsync(ct) : null,
+                    "Anthropic" => claude.HasKey ? await ClaudeModelsAsync(ct) : null,
+                    _ => null,
                 };
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or AnthropicException)
@@ -94,7 +82,7 @@ public partial class ModelUpdater(
                 skipped.Add(new(group.Key, "Couldn't read its model list right now. Try again later."));
                 continue;
             }
-            if (lists.Count == 0)
+            if (listed is null)
             {
                 skipped.Add(new(group.Key, "No API key set, so its models aren't in use."));
                 continue;
@@ -102,7 +90,6 @@ public partial class ModelUpdater(
 
             foreach (var family in group)
             {
-                var listed = lists.GetValueOrDefault(family.Query ?? "") ?? [];
                 var current = configuration[family.SettingKey] is { Length: > 0 } v ? v : family.Default;
                 var newest = Newest(family, listed);
                 if (newest is null) { upToDate++; continue; } // the provider lists nothing of this family: leave it alone
@@ -122,7 +109,6 @@ public partial class ModelUpdater(
 
         // No listing API: these can only be checked by hand.
         if (Has("AI:Seedance:ApiKey")) skipped.Add(new("BytePlus (Seedance)", "Has no model listing; check the BytePlus console for a newer id."));
-        if (Has("AI:Kling:AccessKey") || Has("AI:Kling:ApiKey")) skipped.Add(new("Kling", "Has no model listing; check Kling's developer docs for a newer id."));
 
         await settings.SaveAsync(save, ct);
         logger.LogInformation("Model update: {Changed} switched to a newer version, {Same} already current.", changes.Count, upToDate);
@@ -206,47 +192,18 @@ public partial class ModelUpdater(
             page = await page.Next(ct);
         }
     }
-
-    /// <summary>fal's model registry: active endpoints matching each search term.</summary>
-    private async Task<Dictionary<string, List<Listed>>> FalModelsAsync(IEnumerable<string> queries, CancellationToken ct)
-    {
-        var result = new Dictionary<string, List<Listed>>();
-        foreach (var query in queries)
-        {
-            using var doc = await GetAsync($"https://api.fal.ai/v1/models?q={Uri.EscapeDataString(query)}&limit=100",
-                ("Authorization", $"Key {configuration["AI:Fal:ApiKey"]}"), ct);
-            var models = new List<Listed>();
-            if (doc.RootElement.TryGetProperty("models", out var list))
-                foreach (var m in list.EnumerateArray())
-                {
-                    var id = m.TryGetProperty("endpoint_id", out var e) ? e.GetString() ?? "" : "";
-                    var meta = m.TryGetProperty("metadata", out var md) ? md : default;
-                    var status = meta.ValueKind == JsonValueKind.Object && meta.TryGetProperty("status", out var s) ? s.GetString() : null;
-                    if (id.Length > 0 && status != "deprecated") models.Add(new Listed(id, id));
-                }
-            result[query] = models;
-        }
-        return result;
-    }
 }
 
-/// <summary>The model versions that ship with the app — the newest of each family when this release was cut (Nov 2026).</summary>
+/// <summary>The model versions that ship with the app — the newest of each family when this release was cut (Dec 2026).</summary>
 public static class ModelDefaults
 {
     public const string OpenAiFlare = "gpt-image-2.6-flare";
     public const string OpenAiSunburst = "gpt-image-2.6-sunburst";
     public const string OpenAiEdit = "gpt-image-2.6-sunburst";
-    public const string OpenAiTts = "gpt-4o-mini-tts";
     public const string GoogleImage = "gemini-nano-banana-2.1";
     public const string GoogleImagePro = "gemini-3-pro-image";
     public const string GoogleVideo = "gemini-omni-1.2-flash";
     public const string ClaudeText = "claude-sonnet-5-5";
     public const string Seedance = "dreamina-seedance-2-5-260628";
     public const string SeedanceFlash = "dreamina-seedance-2-5-flash-261115";
-    public const string Kling = "kling-v3";
-    public const string FalSeedream = "bytedance/seedream/v5.5/text-to-image";
-    public const string FalSeedreamFlash = "bytedance/seedream/v5/flash/text-to-image";
-    public const string FalFlux = "blackforestlabs/flux-3/text-to-image";
-    public const string FalWan = "alibaba/wan-3.0/text-to-video";
-    public const string FalOmniHuman = "bytedance/omnihuman/v2";
 }

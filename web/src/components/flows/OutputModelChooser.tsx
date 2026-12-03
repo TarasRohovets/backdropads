@@ -2,11 +2,11 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Gem, Loader2 } from "lucide-react";
+import { Baseline, Gem, Loader2 } from "lucide-react";
 import { FlowsApi, type ComposedFlowResult } from "@/api/flows.api";
 import { apiError } from "@/api/client";
 import { estimateCost, normalizeNode, type FlowNode, type OutputStepData } from "@/lib/flows";
-import { findModel, modelUsesPhotos } from "@/lib/catalog";
+import { findModel, hasHighQuality, modelUsesPhotos } from "@/lib/catalog";
 import { useCatalog } from "@/hooks/use-catalog";
 import { ModelPicker } from "@/components/create/ModelPicker";
 import { cn } from "@/lib/utils";
@@ -55,13 +55,23 @@ export function OutputModelChooser({ result, onResult, className }: { result: Co
       />
       <button
         type="button"
-        disabled={saving}
+        disabled={saving || !hasHighQuality(model)}
         onClick={() => apply({ quality: first.quality === "high" ? "standard" : "high" })}
-        className={cn(PILL, first.quality === "high" && "border-flame/60 text-flame")}
-        title={mode === "image" ? "High = 2K / extra detail" : "1080p (720p standard)"}
+        className={cn(PILL, first.quality === "high" && hasHighQuality(model) && "border-flame/60 text-flame")}
+        title={!hasHighQuality(model) ? `${model.name} makes 720p only` : mode === "image" ? "High = 2K / extra detail" : "1080p (720p standard)"}
       >
         <Gem className="h-3.5 w-3.5" />
-        {mode === "image" ? (first.quality === "high" ? "High" : "Standard") : first.quality === "high" ? "1080p" : "720p"}
+        {mode === "image" ? (first.quality === "high" ? "High" : "Standard") : first.quality === "high" && hasHighQuality(model) ? "1080p" : "720p"}
+      </button>
+      <button
+        type="button"
+        disabled={saving}
+        onClick={() => apply({ textOnImage: first.textOnImage === true ? null : true })}
+        className={cn(PILL, first.textOnImage === true && "border-iris/60 text-foreground")}
+        title={first.textOnImage === true ? "A headline on each image — click for no text" : "No text is added to the images — click to add a headline"}
+      >
+        <Baseline className="h-3.5 w-3.5" />
+        {first.textOnImage === true ? "Headline" : "No text"}
       </button>
       {saving && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
       {outputs.some((n) => (n.data as OutputStepData).attachments?.some((a) => a.url)) && !modelUsesPhotos(model) && (

@@ -266,10 +266,29 @@ function Board({ flow }: { flow: FlowDoc }) {
   const onConnect = useCallback(
     (c: Connection) => {
       if (c.source === c.target) return;
-      if (nodes.find((n) => n.id === c.source)?.type === "output") return; // outputs are the end of the line
+      const source = nodes.find((n) => n.id === c.source);
+      if (source?.type === "output") {
+        // An image card can only feed another output card (it starts from this image); one such arrow per card.
+        if (nodes.find((n) => n.id === c.target)?.type !== "output" || source.data.mode === "video") return;
+        const outputIds = new Set(nodes.filter((n) => n.type === "output").map((n) => n.id));
+        // No circles: the source must not already come from the target.
+        const seen = new Set<string>();
+        const stack = [c.source];
+        while (stack.length) {
+          const id = stack.pop()!;
+          for (const e of edges.filter((x) => x.target === id)) {
+            if (e.source === c.target) return;
+            if (!seen.has(e.source)) { seen.add(e.source); stack.push(e.source); }
+          }
+        }
+        setEdges((es) =>
+          addEdge({ ...c, id: uid("e"), ...edgeDefaults }, es.filter((e) => !(e.target === c.target && outputIds.has(e.source))))
+        );
+        return;
+      }
       setEdges((es) => addEdge({ ...c, id: uid("e"), ...edgeDefaults }, es));
     },
-    [nodes, setEdges]
+    [nodes, edges, setEdges]
   );
 
   const removeNode = (id: string) => {
@@ -486,6 +505,9 @@ function Board({ flow }: { flow: FlowDoc }) {
               beforeSend={save}
               onUpdated={replaceFromServer}
               onClose={() => setChatOpen(false)}
+              onRun={startRun}
+              runLabel={`≈ ${usd(cost)}`}
+              running={running}
             />
           )}
         <div ref={canvasRef} className="relative min-w-0 flex-1">

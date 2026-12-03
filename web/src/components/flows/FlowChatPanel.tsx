@@ -5,7 +5,8 @@ import { useRouter } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { formatDistanceToNow } from "date-fns";
 import { toast } from "sonner";
-import { ArrowUp, History, Loader2, MessageSquare, RotateCcw, Sparkles, X } from "lucide-react";
+import { ArrowUp, History, Loader2, MessageSquare, Play, RotateCcw, ScrollText, Sparkles, X } from "lucide-react";
+import { PromptPickerDialog } from "@/components/prompts/PromptPickerDialog";
 import { FlowsApi } from "@/api/flows.api";
 import { apiError } from "@/api/client";
 import type { FlowChatTurn, FlowDoc, FlowVersion } from "@/lib/flows";
@@ -33,6 +34,9 @@ export function FlowChatPanel({
   beforeSend,
   onUpdated,
   onClose,
+  onRun,
+  runLabel,
+  running,
 }: {
   flowId: string;
   chat: FlowChatTurn[];
@@ -45,12 +49,18 @@ export function FlowChatPanel({
   beforeSend: () => Promise<void>;
   onUpdated: (flow: FlowDoc) => void;
   onClose: () => void;
+  /** run the flow as it is now (the chat's "Run v3") */
+  onRun?: () => void;
+  /** the estimated price on that button, e.g. "≈ $0.27" */
+  runLabel?: string;
+  running?: boolean;
 }) {
   const router = useRouter();
   const qc = useQueryClient();
   const writer = usePromptModel();
   const [tab, setTab] = useState<"chat" | "versions">("chat");
   const [message, setMessage] = useState("");
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -75,9 +85,9 @@ export function FlowChatPanel({
     },
     onError: (e, text) => {
       setMessage(text);
-      const { status, message: msg, retryAfterSeconds } = apiError(e);
+      const { status, message: msg, retryAfterSeconds } = apiError(e);
       toast.error(msg, {
-        description: status === 429 && retryAfterSeconds ? `Try again in ${Math.ceil(retryAfterSeconds / 60)} min.` : undefined,
+        description: status === 429 && retryAfterSeconds ? `Try again in ${Math.ceil(retryAfterSeconds / 60)} min.` : undefined,
       });
       qc.invalidateQueries({ queryKey: ["prompt-ai"] });
     },
@@ -134,7 +144,7 @@ export function FlowChatPanel({
                 <p className="mt-1">AI knows every card here. Each change is saved as a version you can go back to.</p>
               </div>
             )}
-            {chat.map((t) => (
+            {chat.map((t, i) => (
               <div key={t.id} className={cn("flex", t.role === "user" ? "justify-end" : "justify-start")}>
                 <div
                   className={cn(
@@ -152,6 +162,30 @@ export function FlowChatPanel({
                       v{t.version}
                       {t.version === current && <span className="font-sans font-semibold text-muted-foreground">· current</span>}
                     </button>
+                  )}
+                  {/* AI asked before guessing: answer with a tap (or type). */}
+                  {t.role === "assistant" && t.options && t.options.length > 0 && i === chat.length - 1 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {t.options.map((o) => (
+                        <button
+                          key={o}
+                          type="button"
+                          disabled={send.isPending || disabled}
+                          onClick={() => send.mutate(o)}
+                          className="rounded-full border border-iris/50 bg-background/80 px-2.5 py-1 text-left text-[12px] font-semibold text-foreground transition-colors hover:bg-iris/15 disabled:opacity-50"
+                        >
+                          {o}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {/* The latest change on the board: run it from here. */}
+                  {onRun && t.role === "assistant" && t.version && t.version === current && i === chat.length - 1 && (
+                    <Button size="sm" className="mt-2 h-8 w-full rounded-full" onClick={onRun} disabled={running || disabled}>
+                      {running ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5 fill-current" />}
+                      {running ? "Running…" : `Run v${t.version}`}
+                      {!running && runLabel && <span className="rounded-full bg-primary-foreground/15 px-2 py-0.5 font-mono text-[10px]">{runLabel}</span>}
+                    </Button>
                   )}
                 </div>
               </div>
@@ -232,6 +266,25 @@ export function FlowChatPanel({
             aria-label="Ask for a change"
           />
           <div className="flex items-center justify-end gap-1">
+            <button
+              type="button"
+              onClick={() => setPickerOpen(true)}
+              disabled={disabled}
+              title="Insert a saved prompt or image analysis"
+              className="mr-auto inline-flex h-8 items-center gap-1 rounded-full px-2 text-[11px] font-semibold text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-50"
+            >
+              <ScrollText className="h-3.5 w-3.5" /> Saved prompts
+            </button>
+            <PromptPickerDialog
+              open={pickerOpen}
+              onOpenChange={setPickerOpen}
+              mode="insert"
+              onInsert={(text, title) => {
+                setPickerOpen(false);
+                const ask = `Add a card “${title}” with this prompt: ${text}`;
+                setMessage((m) => (m.trim() ? `${m.trim()}\n${ask}` : ask).slice(0, 2000));
+              }}
+            />
             <PromptModelPicker ai={writer.ai} value={writer.model?.id} onChange={writer.choose} />
             <Button size="icon" className="h-8 w-8 rounded-full" onClick={submit} disabled={!canSend} aria-label="Send">
               {send.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}

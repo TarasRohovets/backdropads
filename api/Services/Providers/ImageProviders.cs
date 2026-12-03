@@ -5,9 +5,9 @@ using BackdropAds.Api.Domain;
 namespace BackdropAds.Api.Services.Providers;
 
 /// <summary>
-/// OpenAI GPT Image Sunburst (the detailed model) — POST https://api.openai.com/v1/images/generations.
-/// Top human-preference image model as of Aug 2026. Model overridable via AI:OpenAI:SunburstModel.
-/// Only attempted when AI:OpenAI:ApiKey is configured.
+/// OpenAI GPT Image — POST https://api.openai.com/v1/images/generations.
+/// The shared OpenAI image call; only GPT Image Flare (GptImageFlareProvider) is on the menu since Dec 2026, when the
+/// Sunburst model left it. Model overridable via AI:OpenAI:SunburstModel. Only attempted when AI:OpenAI:ApiKey is configured.
 /// </summary>
 public class GptImageSunburstProvider(
     IHttpClientFactory httpClientFactory,

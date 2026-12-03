@@ -7,6 +7,7 @@ import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { ArrowRight, Clapperboard, FileText, Image as ImageIcon, Link2, Loader2, Play, Plus } from "lucide-react";
 import type { OutputStepData, PromptStepData, StepStatus } from "@/lib/flows";
 import { seedImage } from "@/lib/taxonomy";
+import { DownloadButton } from "@/components/shared/DownloadButton";
 import { cn } from "@/lib/utils";
 
 /** Board actions the cards can call (add the next step, open the inspector). */
@@ -137,14 +138,26 @@ export function OutputNode({ data, selected }: NodeProps) {
             {d.mode} ×{d.count} · {targetLabel(d)}
             {d.mode === "video" && d.durationSeconds ? ` · ${d.durationSeconds}s` : ""}
             {d.quality === "high" ? (d.mode === "video" ? " · 1080p" : " · HQ") : ""}
+            {d.textOnImage === true ? " · headline" : ""}
             {d.model && d.model !== "auto" ? ` · ${d.model}` : ""}
           </p>
         </div>
         <StatusDot status={d.status} />
       </div>
 
+      {/* Edit mode (from the chat): the next run changes this image and keeps the rest. */}
+      {d.editInstruction && d.editSourceUrl ? (
+        <div className="mt-2.5 flex gap-2 rounded-lg border border-iris/40 bg-iris/10 p-1.5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={d.editSourceUrl} alt="" className="h-9 w-9 shrink-0 rounded-md object-cover" />
+          <p className="line-clamp-3 text-[11px] leading-snug text-foreground/90">
+            <span className="font-semibold text-iris">Edits this image: </span>
+            {d.editInstruction}
+          </p>
+        </div>
+      ) : null}
       {/* A card made by "Create with AI" carries its own prompt (and product photo). */}
-      {d.prompt && (
+      {d.prompt && !(d.editInstruction && d.editSourceUrl) && (
         <div className="mt-2.5 flex gap-2">
           {d.attachments?.[0]?.url && (
             // eslint-disable-next-line @next/next/no-img-element
@@ -159,13 +172,22 @@ export function OutputNode({ data, selected }: NodeProps) {
           const seed = d.resultSeeds?.[i];
           const url = d.resultUrls?.[i];
           return (
-            <div key={i} className="relative aspect-square overflow-hidden rounded-xl border border-border bg-secondary/50">
+            <div key={i} className="group/tile relative aspect-square overflow-hidden rounded-xl border border-border bg-secondary/50">
               {d.status === "running" ? (
                 <div className="h-full w-full bg-[linear-gradient(110deg,hsl(var(--secondary))_30%,hsl(var(--primary)/0.2)_50%,hsl(var(--secondary))_70%)] bg-[length:400px_100%] animate-shimmer" />
               ) : seed ? (
                 <>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={url || seedImage(seed, 300, 300)} alt="" className="h-full w-full object-cover" />
+                  {url && (
+                    <DownloadButton
+                      variant="overlay"
+                      url={url}
+                      video={d.mode === "video"}
+                      name={`${d.title || "output"} ${i + 1}`}
+                      className="nodrag absolute right-1 top-1 z-10 h-6 w-6 opacity-0 transition-opacity group-hover/tile:opacity-100 focus-visible:opacity-100"
+                    />
+                  )}
                   {d.mode === "video" && (
                     <span className="absolute inset-0 flex items-center justify-center">
                       <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/55 backdrop-blur-sm">
@@ -183,6 +205,15 @@ export function OutputNode({ data, selected }: NodeProps) {
           );
         })}
       </div>
+      {/* An image card can feed other output cards: they wait for it and start from its image. */}
+      {d.mode !== "video" && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          title="Drag to another output card: it starts from this image"
+          className="!h-3.5 !w-3.5 !rounded-full !border-2 !border-primary !bg-background"
+        />
+      )}
       {d.count > 4 && <p className="mt-1.5 text-center font-mono text-[10px] text-muted-foreground">+{d.count - 4} more</p>}
       {d.generationId && d.status === "done" && (
         <Link

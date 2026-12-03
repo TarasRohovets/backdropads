@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { Ad, AdStatus, CreativeType, Platform } from "@/models";
+import type { Ad, AdStatus, CreativeType, Generation, Platform } from "@/models";
 
 export interface AdFilters {
   platform?: Platform;
@@ -54,9 +54,22 @@ export const AdsApi = {
   remove: async (id: string): Promise<void> => {
     await api.delete(`/ads/${id}`);
   },
-  /** Refine loop: edit the ad's creative with an instruction → new current version. */
+  /** Edit the ad's image with an instruction → a NEW ad made from this one. This ad never changes. */
   refine: async (id: string, instruction: string): Promise<Ad> => {
     const res = await api.post<Ad>(`/ads/${id}/refine`, { instruction });
+    return res.data;
+  },
+  /** A new ad from this one with a changed prompt, same settings unless given. Returns the generation making it. */
+  generate: async (id: string, body: { prompt: string; model?: string; quality?: string; durationSeconds?: number | null }): Promise<Generation> => {
+    const res = await api.post<Generation>(`/ads/${id}/generate`, body);
+    return res.data;
+  },
+  /** The chat under the ad's image: AI writes the edit (or asks first) and runs it → a NEW ad (`ad`) when it changed. */
+  chat: async (
+    id: string,
+    body: { message: string; textModel?: string }
+  ): Promise<{ reply: string; options?: string[] | null; changed: boolean; ad: Ad; byAi: boolean; model?: string | null }> => {
+    const res = await api.post(`/ads/${id}/chat`, body);
     return res.data;
   },
   /** Roll back (or forward) to a saved version. */

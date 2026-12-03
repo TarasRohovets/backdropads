@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { motion } from "framer-motion";
-import { ArrowRight, LibraryBig, Link2, Workflow } from "lucide-react";
+import { ArrowRight, LibraryBig, Link2, ScanEye, Workflow } from "lucide-react";
+import { TEMPLATES_ENABLED } from "@/lib/features";
 import { RecentCreations } from "@/components/shared/RecentCreations";
 import { PromptComposer } from "@/components/create/PromptComposer";
 import { StarterStyles } from "@/components/flows/StarterStyles";
@@ -17,7 +18,9 @@ const fadeUp = {
 const QUICK_STARTS = [
   { href: "/create", label: "From a product link", blurb: "Any product page", icon: Link2 },
   { href: "/flows", label: "Build a flow", blurb: "Reuse it for every product", icon: Workflow },
-  { href: "/templates", label: "From a template", blurb: "Proven ad structures", icon: LibraryBig },
+  TEMPLATES_ENABLED
+    ? { href: "/templates", label: "From a template", blurb: "Proven ad structures", icon: LibraryBig }
+    : { href: "/image-analysis", label: "Analyze an image", blurb: "See what's in it, reuse the look", icon: ScanEye },
 ];
 
 export default function DashboardPage() {
@@ -67,7 +70,7 @@ export default function DashboardPage() {
         })}
       </motion.div>
 
-      <StarterStyles />
+      {TEMPLATES_ENABLED && <StarterStyles />}
 
       {/* Recent creations */}
       <section className="mt-16 pb-6">

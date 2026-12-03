@@ -11,6 +11,8 @@ namespace BackdropAds.Api.Services;
 ///   The result feeds the next step.
 /// - Output card: creates a real Generation (brief = the upstream prompts, reference = the
 ///   upstream result) so results land on the normal results page and can be saved to My Ads.
+/// - An output card connected from another image card waits for it and starts from its image
+///   ("make image 1, then images 2 and 3 from it").
 /// A run's estimated provider cost is quoted up front (see Plan) and corrected to what really ran.
 /// </summary>
 public class FlowRunner(
@@ -38,6 +40,15 @@ public class FlowRunner(
         var orphanOutputs = outputs.Count(o => !flow.Edges.Any(e => e.Target == o.Id) && string.IsNullOrWhiteSpace(o.Data.Prompt));
         if (orphanOutputs > 0 && flow.Nodes.Any(n => n.Type == "prompt"))
             return new([], 0, false, "Connect every output card to a step.");
+
+        // A card can start from another card's image; nothing else comes out of an output card.
+        var byId = flow.Nodes.ToDictionary(n => n.Id);
+        foreach (var e in flow.Edges)
+            if (byId.TryGetValue(e.Source, out var from) && from.Type == "output" && byId.TryGetValue(e.Target, out var to))
+            {
+                if (to.Type != "output") return new([], 0, false, $"\"{from.Data.Title}\" can only feed another output card, not a step.");
+                if (from.Data.Mode == "video") return new([], 0, false, $"\"{from.Data.Title}\" is a video: only image cards can be used to make other cards.");
+            }
 
         var hasVideo = outputs.Any(o => o.Data.Mode == "video");
 
@@ -301,7 +312,7 @@ public class FlowRunner(
                     UsePrevious = node.Data.UsePrevious, Mode = node.Data.Mode, Ratio = node.Data.Ratio, Count = node.Data.Count,
                     Quality = node.Data.Quality, BrandKitId = node.Data.BrandKitId, Model = node.Data.Model,
                     Platform = node.Data.Platform, Placement = node.Data.Placement,
-                    DurationSeconds = node.Data.DurationSeconds,
+                    DurationSeconds = node.Data.DurationSeconds, TextOnImage = node.Data.TextOnImage,
                 },
             };
         }
@@ -329,6 +340,18 @@ public class FlowRunner(
         edges.Where(e => e.Target == node.Id)
             .Select(e => run.Steps.FirstOrDefault(s => s.NodeId == e.Source && s.Status == "done"))
             .FirstOrDefault(s => s is not null && nodes.TryGetValue(s.NodeId, out var n) && n.Type == "prompt");
+
+    /// <summary>
+    /// An output card connected from another image card starts from that card's result ("make image 1, then 2 and 3
+    /// from it"). Run order puts the earlier card first; its first image is the one used.
+    /// </summary>
+    private static (string? Url, string? Seed)? EarlierCardResult(FlowRun run, FlowNode node, Dictionary<string, FlowNode> nodes, List<FlowEdge> edges) =>
+        edges.Where(e => e.Target == node.Id)
+            .Where(e => nodes.TryGetValue(e.Source, out var n) && n.Type == "output" && n.Data.Mode != "video")
+            .Select(e => run.Steps.FirstOrDefault(s => s.NodeId == e.Source && s.Status == "done" && s.ResultSeeds.Count > 0))
+            .Where(s => s is not null)
+            .Select(s => ((string? Url, string? Seed)?)(s!.ResultUrls.FirstOrDefault(u => !string.IsNullOrWhiteSpace(u)), s.ResultSeeds[0]))
+            .FirstOrDefault();
 
     /// <summary>Runs one prompt step and returns its estimated provider cost.</summary>
     private async Task<decimal> RunPromptStepAsync(FlowRun run, FlowRunStep step, FlowNode node, Dictionary<string, FlowNode> nodes, List<FlowEdge> edges)
@@ -412,7 +435,7 @@ public class FlowRunner(
             throw new InvalidOperationException(error);
 
         // Everything upstream, in run order, becomes the brief.
-        var ancestors = Ancestors(node.Id, edges);
+        var ancestors = Ancestors(node.Id, edges, nodes);
         var upstreamPrompts = run.Steps
             .Where(s => ancestors.Contains(s.NodeId) && nodes.TryGetValue(s.NodeId, out var n) && n.Type == "prompt")
             .Select(s => nodes[s.NodeId].Data.Prompt!.Trim())
@@ -423,7 +446,12 @@ public class FlowRunner(
         var ownPhoto = previous is null
             ? (node.Data.Attachments ?? []).Where(a => a.Kind == "image" && !string.IsNullOrWhiteSpace(a.Url)).Select(a => a.Url).FirstOrDefault()
             : null;
+        // Connected from another image card: start from that card's image (the product photo, if any, comes along).
+        var earlier = previous is null ? EarlierCardResult(run, node, nodes, edges) : null;
+        var fromEarlier = earlier?.Url is not null;
         if (ownPrompt is not null) upstreamPrompts.Add(ownPrompt);
+        // Edit mode: this card changes its last result instead of making a new image.
+        var editing = !isVideo && !string.IsNullOrWhiteSpace(node.Data.EditSourceUrl) && !string.IsNullOrWhiteSpace(node.Data.EditInstruction);
         var upstreamDocuments = run.Steps
             .Where(s => ancestors.Contains(s.NodeId) && nodes.TryGetValue(s.NodeId, out var n) && n.Type == "prompt")
             .SelectMany(s => DocumentUrls(nodes[s.NodeId]))
@@ -448,14 +476,18 @@ public class FlowRunner(
             Brief = new Brief
             {
                 ProductName = string.IsNullOrWhiteSpace(flowName) ? node.Data.Title : flowName,
-                ProductDescription = ownPrompt ?? string.Join("\n\n", upstreamPrompts.Select((p, i) => $"Step {i + 1}: {p}")),
+                ProductDescription = editing ? $"Edit: {node.Data.EditInstruction}" : ownPrompt ?? string.Join("\n\n", upstreamPrompts.Select((p, i) => $"Step {i + 1}: {p}")),
                 TargetAudience = "General consumers",
                 TargetMarket = "United States",
                 Language = "English (US)",
                 Tone = string.IsNullOrWhiteSpace(brand?.Tone) ? "Bold & punchy" : brand!.Tone,
                 KeyBenefit = lastPrompt.Split('.', '!', '\n')[0].Trim(),
                 CallToAction = string.IsNullOrWhiteSpace(brand?.DefaultCta) ? "Shop now" : brand!.DefaultCta,
-                ReferenceCreativeUrl = previous?.MediaUrl ?? ownPhoto,
+                ReferenceCreativeUrl = editing ? node.Data.EditSourceUrl : previous?.MediaUrl ?? earlier?.Url ?? ownPhoto,
+                ReferenceImageUrls = !editing && fromEarlier && ownPhoto is not null ? [ownPhoto] : [],
+                ReferenceIsEarlierResult = !editing && fromEarlier,
+                TextOnImage = node.Data.TextOnImage,
+                EditInstruction = editing ? node.Data.EditInstruction : null,
                 DocumentUrls = upstreamDocuments,
             },
             ConceptCount = count,
@@ -465,7 +497,7 @@ public class FlowRunner(
             EstimatedCostUsd = cost,
             Brand = brand,
             // Keep the output visually tied to the chain in mock mode.
-            ProductImageSeed = previous?.ResultSeed,
+            ProductImageSeed = previous?.ResultSeed ?? earlier?.Seed,
             Status = GenerationStatus.Processing,
             CreatedAt = DateTimeOffset.UtcNow,
             Concepts = [],
@@ -494,7 +526,9 @@ public class FlowRunner(
         return done.EstimatedCostUsd; // corrected by the generation to what really ran
     }
 
-    private static HashSet<string> Ancestors(string nodeId, List<FlowEdge> edges)
+    /// <summary>The prompt steps leading to a card. Stops at output cards: a card that starts from another card's image
+    /// uses that image, not the steps that made it.</summary>
+    private static HashSet<string> Ancestors(string nodeId, List<FlowEdge> edges, Dictionary<string, FlowNode> nodes)
     {
         var seen = new HashSet<string>();
         var stack = new Stack<string>([nodeId]);
@@ -502,7 +536,7 @@ public class FlowRunner(
         {
             var id = stack.Pop();
             foreach (var e in edges.Where(e => e.Target == id))
-                if (seen.Add(e.Source)) stack.Push(e.Source);
+                if (nodes.TryGetValue(e.Source, out var source) && source.Type != "output" && seen.Add(e.Source)) stack.Push(e.Source);
         }
         return seen;
     }

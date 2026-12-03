@@ -13,6 +13,8 @@ export interface ImprovePromptRequest {
   brandKitId?: string;
   /** Claude model id (Sonnet by default; Opus or Fable when picked) */
   textModel?: string;
+  /** false = the image has no text */
+  textOnImage?: boolean;
 }
 
 export interface ImprovedPrompt {

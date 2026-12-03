@@ -54,6 +54,12 @@ export interface OutputStepData extends RunFields {
   prompt?: string;
   /** a product photo this card builds on when no step is connected */
   attachments?: FlowAttachment[];
+  /** text on the image: true/undefined = a headline, false = none */
+  textOnImage?: boolean | null;
+  /** edit mode (from the flow chat): the image this card edits — its last result */
+  editSourceUrl?: string | null;
+  /** what to change in that image; everything else stays */
+  editInstruction?: string | null;
   resultSeeds?: string[];
   resultUrls?: (string | null)[];
   generationId?: string | null;
@@ -119,6 +125,8 @@ export interface FlowChatTurn {
   text: string;
   /** the version this turn produced */
   version?: number | null;
+  /** AI asked instead of changing anything: answers to tap */
+  options?: string[] | null;
   createdAt: string;
 }
 
@@ -205,6 +213,9 @@ export function normalizeNode(n: FlowNode): FlowNode {
         placement: d.platform && d.placement ? String(d.placement) : null,
         prompt: d.prompt ? String(d.prompt) : "",
         attachments: (d.attachments as FlowAttachment[] | undefined) ?? [],
+        textOnImage: d.textOnImage === false ? false : d.textOnImage === true ? true : null,
+        editSourceUrl: d.editSourceUrl ? String(d.editSourceUrl) : null,
+        editInstruction: d.editInstruction ? String(d.editInstruction) : null,
       },
     };
   }
@@ -224,8 +235,8 @@ export function normalizeNode(n: FlowNode): FlowNode {
 export function toSavable(n: FlowNode): FlowNode {
   const d = n.data;
   if (d.kind === "output") {
-    const { kind, title, mode, ratio, count, quality, brandKitId, model, durationSeconds, platform, placement, prompt, attachments } = d;
-    return { id: n.id, type: n.type, position: n.position, data: { kind, title, mode, ratio, count, quality, brandKitId, model, durationSeconds, platform: platform ?? null, placement: placement ?? null, prompt: prompt ?? "", attachments: attachments ?? [] } };
+    const { kind, title, mode, ratio, count, quality, brandKitId, model, durationSeconds, platform, placement, prompt, attachments, textOnImage } = d;
+    return { id: n.id, type: n.type, position: n.position, data: { kind, title, mode, ratio, count, quality, brandKitId, model, durationSeconds, platform: platform ?? null, placement: placement ?? null, prompt: prompt ?? "", attachments: attachments ?? [], textOnImage: textOnImage ?? null, editSourceUrl: d.editSourceUrl ?? null, editInstruction: d.editInstruction ?? null } };
   }
   const { kind, title, prompt, attachments, usePrevious } = d;
   return { id: n.id, type: n.type, position: n.position, data: { kind, title, prompt, attachments, usePrevious } };

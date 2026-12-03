@@ -28,6 +28,18 @@ public class Brief
     public string? DocumentNotes { get; set; }
     public string? RequiredText { get; set; }
     public string? ProhibitedClaims { get; set; }
+
+    /// <summary>Text on the image: true = a headline, false/null = no text at all (the default). Also false when the
+    /// prompt says "no text" (see <see cref="AdText"/>).</summary>
+    public bool? TextOnImage { get; set; }
+
+    /// <summary>Edit an existing image (ReferenceCreativeUrl) with this instruction and keep everything else, instead of
+    /// building a new ad. Set by flow cards in edit mode.</summary>
+    public string? EditInstruction { get; set; }
+
+    /// <summary>ReferenceCreativeUrl is an image made earlier in the same flow (a card that starts from another card's
+    /// result), not a product photo: the model keeps what the prompt keeps and changes what it asks.</summary>
+    public bool ReferenceIsEarlierResult { get; set; }
 }
 
 public class Generation
@@ -78,9 +90,29 @@ public class Generation
     public List<string>? ProductPalette { get; set; }
     /// <summary>Brand kit applied to this generation (snapshot), or null for none.</summary>
     public BrandKit? Brand { get; set; }
+    /// <summary>The ad this was started from with a changed prompt ("made from"), or null.</summary>
+    public string? SourceAdId { get; set; }
     public GenerationStatus Status { get; set; } = GenerationStatus.Processing;
     public DateTimeOffset CreatedAt { get; set; }
     public List<Concept> Concepts { get; set; } = [];
+    /// <summary>The chats under its images, one thread per image (ThreadId = the first version's concept id).</summary>
+    public List<ImageChatTurn> Chat { get; set; } = [];
+}
+
+/// <summary>One message in the chat under a single image (a generated concept and its versions, or a saved ad).</summary>
+public class ImageChatTurn
+{
+    public string Id { get; set; } = "";
+    /// <summary>Generations: the image the chat is about (its first version's concept id). Null on ads.</summary>
+    public string? ThreadId { get; set; }
+    /// <summary>"user" or "assistant".</summary>
+    public string Role { get; set; } = "user";
+    public string Text { get; set; } = "";
+    /// <summary>When AI asked before editing: the answers the user can tap.</summary>
+    public List<string>? Options { get; set; }
+    /// <summary>The version this turn produced (assistant turns that edited the image).</summary>
+    public int? Version { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
 }
 
 /// <summary>One generated variation inside a generation.</summary>
@@ -99,7 +131,7 @@ public class Concept
     public VideoSpec? Video { get; set; }
     public List<Slide>? Slides { get; set; }
 
-    /// <summary>Which model produced the media: "mock", "gpt-image-sunburst", "nano-banana", "seedance", "gemini-omni-flash".</summary>
+    /// <summary>Which model produced the media: "mock", "gpt-image-flare", "nano-banana", "seedance", "gemini-omni-flash" (older ads may name a retired model).</summary>
     public string Model { get; set; } = "mock";
 
     /// <summary>Media URL returned by a real provider; null in mock mode (frontend renders from imageSeed).</summary>
@@ -113,6 +145,9 @@ public class Concept
 
     /// <summary>The instruction that produced this version ("softer shadow, move bottle left").</summary>
     public string? EditInstruction { get; set; }
+
+    /// <summary>The ad this concept is (every finished concept gets one; see Ad).</summary>
+    public string? AdId { get; set; }
 }
 
 /// <summary>One saved state of an ad's creative — the refine loop's history.</summary>
@@ -183,12 +218,36 @@ public class Ad
     /// <summary>Which version is currently shown (matches an entry in Versions once any exist).</summary>
     public int CurrentVersion { get; set; } = 1;
 
+    /// <summary>The chat under the image (carried over from the generation when the ad was saved).</summary>
+    public List<ImageChatTurn> Chat { get; set; } = [];
+
     /// <summary>The folder it's saved in, if any (see <see cref="Folder"/>).</summary>
     public string? FolderId { get; set; }
 
     /// <summary>The user's own version label ("v1", "v2", …), shown on the ad card. Null = none.</summary>
     public string? VersionTag { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+
+    // ---- One ad = one generated image or video (Dec 2026) --------------------------------------------
+    // Every finished image and video is an ad of its own, made once and never changed: its prompt and settings are a
+    // record of how it was made. Changing the prompt (or editing the image) makes a new ad that points back here.
+
+    /// <summary>The generation it came from (also for ads edited from it: their settings come from there).</summary>
+    public string? GenerationId { get; set; }
+
+    /// <summary>The generated concept this ad is (null for ads made by editing another ad).</summary>
+    public string? ConceptId { get; set; }
+
+    /// <summary>The prompt that made it: what the user wrote, or the edit instruction for an edited ad.</summary>
+    public string? Prompt { get; set; }
+
+    /// <summary>The ad this one was made from (an edit of it, or its prompt changed), or null for an original.</summary>
+    public string? ParentAdId { get; set; }
+
+    /// <summary>Settings it was made with (the image / video model picked, quality, length).</summary>
+    public string? ModelPicked { get; set; }
+    public string? Quality { get; set; }
+    public int? DurationSeconds { get; set; }
 }
 
 public class Roast

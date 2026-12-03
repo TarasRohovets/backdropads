@@ -325,7 +325,7 @@ function SettingsContent() {
       <h1 className="font-display text-3xl font-bold">Settings</h1>
 
       <Tabs value={tab} onValueChange={(v) => router.replace(`/settings?tab=${v}`)} className="mt-7 pb-10">
-        <TabsList className="mb-6">
+        <TabsList className="mb-6 max-w-full justify-start overflow-x-auto scrollbar-thin">
           <TabsTrigger value="system">System</TabsTrigger>
           <TabsTrigger value="workspaces">Workspaces</TabsTrigger>
         </TabsList>

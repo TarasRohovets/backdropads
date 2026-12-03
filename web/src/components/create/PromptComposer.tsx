@@ -7,6 +7,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   ArrowUp,
+  Baseline,
   Bookmark,
   Check,
   Clapperboard,
@@ -26,9 +27,11 @@ import {
 } from "lucide-react";
 import type { BrandKit, Brief, CreativeType, Placement, Platform, SavedPrompt } from "@/models";
 import { PromptsApi } from "@/api/prompts.api";
+import { AnalysesApi, isAnalysisId } from "@/api/analyses.api";
 import { PromptEditorDialog, useImprovePrompt } from "@/components/prompts/PromptEditorDialog";
 import { PromptModelPicker, usePromptModel } from "@/components/prompts/PromptModelPicker";
 import { wantsSeveral } from "@/components/flows/MassGenerationBanner";
+import { wantsNoText, wantsText } from "@/lib/ad-text";
 import { GenerationsApi } from "@/api/generations.api";
 import { UploadsApi, type Upload } from "@/api/uploads.api";
 import { LibraryPicker } from "@/components/uploads/LibraryPicker";
@@ -40,7 +43,7 @@ import { ratioCss } from "@/lib/taxonomy";
 import { ATTACHMENT_ACCEPT, ATTACHMENT_HINT, attachmentKind, validateAttachment, type AttachmentKind } from "@/lib/attachments";
 import { DEFAULT_LANGUAGE, DEFAULT_MARKET } from "@/lib/locales";
 import { cn } from "@/lib/utils";
-import { defaultModelId, findModel, modelUnitCost, modelUsesPhotos, snapDuration, usd } from "@/lib/catalog";
+import { defaultModelId, findModel, hasHighQuality, modelUnitCost, modelUsesPhotos, snapDuration, usd } from "@/lib/catalog";
 import { useCatalog } from "@/hooks/use-catalog";
 import { Button } from "@/components/ui/button";
 import { DurationPicker, ModelPicker } from "@/components/create/ModelPicker";
@@ -98,8 +101,12 @@ interface PromptComposerProps {
   templateId?: string | null;
   /** A saved prompt to start from (/create?promptId=…). */
   initialPrompt?: SavedPrompt | null;
+  /** A product link was pasted or typed into the prompt: the Create page switches to "Product link" with it. */
+  onLink?: (url: string) => void;
   className?: string;
 }
+
+const LINK_IN_TEXT = /https?:\/\/[^\s.]+\.[^\s]+/i;
 
 interface Attachment {
   id: string;
@@ -155,6 +162,7 @@ export function PromptComposer({
   initialProductId = null,
   templateId = null,
   initialPrompt = null,
+  onLink,
   className,
 }: PromptComposerProps) {
   const router = useRouter();
@@ -168,6 +176,26 @@ export function PromptComposer({
   const [mode, setMode] = useState<Mode>(initialMode);
   const [ratio, setRatio] = useState<RatioOption>(RATIOS[initialMode][initialMode === "image" ? 1 : 0]);
   const [quality, setQuality] = useState<Quality>("standard");
+  // Text on the image is opt-in: none by default; a headline when switched on here or asked for in the prompt.
+  // "No text" in the prompt always wins.
+  const [textOn, setTextOn] = useState(false);
+  useEffect(() => {
+    try {
+      if (localStorage.getItem("backdropads.textOnImage") === "on") setTextOn(true);
+    } catch {
+      /* storage unavailable */
+    }
+  }, []);
+  const headlineOn = !wantsNoText(prompt) && (textOn || wantsText(prompt));
+  const toggleText = () =>
+    setTextOn((on) => {
+      try {
+        localStorage.setItem("backdropads.textOnImage", on ? "off" : "on");
+      } catch {
+        /* storage unavailable */
+      }
+      return !on;
+    });
   const [count, setCount] = useState(1);
   const [productId, setProductId] = useState<string | null>(initialProductId);
   const [brandKitId, setBrandKitId] = useState<string>("primary");
@@ -213,10 +241,28 @@ export function PromptComposer({
 
   const promptOk = source
     ? source.kind === "describe"
-      ? prompt.trim().length >= 10
+      ? prompt.trim().length >= 4 || !!product
       : true
     : prompt.trim().length >= 4 || !!product;
   const canGenerate = promptOk && (!source || source.ready) && !uploading && !needsPhoto;
+  // Why Generate can't run yet, said next to the button (a grey button alone is a dead end).
+  const blockedReason = canGenerate
+    ? null
+    : uploading
+      ? "Waiting for the upload to finish…"
+      : needsPhoto
+        ? null
+        : source && !source.ready
+          ? source.kind === "url"
+            ? source.productUrl && LINK_IN_TEXT.test(source.productUrl)
+              ? "Reading the product page…"
+              : "Paste a product link above — or pick “Write a prompt”"
+            : source.kind === "image"
+              ? "Add the product photo above — or pick “Write a prompt”"
+              : null
+          : !promptOk
+            ? "Write a few words about the ad first"
+            : null;
 
   const switchMode = (next: Mode) => {
     setMode(next);
@@ -233,7 +279,8 @@ export function PromptComposer({
     if (p.kind !== mode) switchMode(p.kind);
     // Written for a particular model (Nano Banana Pro…): use that one, when this install has it.
     if (p.targetModel && catalog.models[p.kind].some((m) => m.id === p.targetModel)) pickModel(p.kind, p.targetModel);
-    PromptsApi.use(p.id).then(() => qc.invalidateQueries({ queryKey: ["prompts"] })).catch(() => undefined);
+    if (isAnalysisId(p.id)) AnalysesApi.use(p.id).then(() => qc.invalidateQueries({ queryKey: ["media-analyses"] })).catch(() => undefined);
+    else PromptsApi.use(p.id).then(() => qc.invalidateQueries({ queryKey: ["prompts"] })).catch(() => undefined);
   };
   const loadedPrompt = useRef<string | null>(null);
   useEffect(() => {
@@ -333,6 +380,7 @@ export function PromptComposer({
         documentUrls: attachments.filter((a) => (a.kind === "pdf" || a.kind === "text") && a.url).map((a) => a.url!),
         requiredText: null,
         prohibitedClaims: null,
+        textOnImage: wantsNoText(prompt) ? false : textOn ? true : null,
       };
       return GenerationsApi.create({
         platform: ratio.platform,
@@ -340,7 +388,7 @@ export function PromptComposer({
         creativeType: mode as CreativeType,
         brief,
         conceptCount: effectiveCount,
-        quality,
+        quality: hasHighQuality(model) ? quality : "standard",
         model: model.id,
         durationSeconds: mode === "video" ? duration : null,
         productId,
@@ -428,7 +476,15 @@ export function PromptComposer({
 
       <textarea
         value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
+        onChange={(e) => {
+          const text = e.target.value;
+          // A product link in the prompt: take it out of the text and start from that product (Create page).
+          const link = onLink && source?.kind === "describe" ? text.match(LINK_IN_TEXT)?.[0] : null;
+          if (link) {
+            onLink!(link.replace(/[).,;!?]+$/, ""));
+            setPrompt(text.replace(link, "").replace(/[ \t]{2,}/g, " ").trimStart());
+          } else setPrompt(text);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
         }}
@@ -540,6 +596,7 @@ export function PromptComposer({
               hasProductPhoto: hasImage,
               brandKitId,
               textModel: writer.model?.id,
+              textOnImage: wantsNoText(prompt) ? false : textOn ? true : null,
             })
           }
           disabled={prompt.trim().length < 3 || prompt.length > 2000 || improve.isPending}
@@ -606,15 +663,36 @@ export function PromptComposer({
         {/* Length (video) */}
         {mode === "video" && <DurationPicker model={model} quality={quality} value={duration} onChange={setSeconds} triggerClassName={PILL} />}
 
+        {/* Text on the image: a headline, or none */}
+        <Pill
+          onClick={toggleText}
+          className={cn(headlineOn && "border-iris/60 text-foreground")}
+          aria-label="Text on the image"
+          aria-pressed={headlineOn}
+          title={
+            wantsNoText(prompt)
+              ? "Your prompt asks for no text, so the image has none"
+              : !textOn && wantsText(prompt)
+                ? "Your prompt asks for text, so it is added"
+                : textOn
+                  ? "A headline is drawn on the image — click for no text"
+                  : "No text is added (text on your product stays) — click to add a headline"
+          }
+        >
+          <Baseline className="h-3.5 w-3.5" />
+          {headlineOn ? "Headline" : "No text"}
+        </Pill>
+
         {/* Quality: 2K images / 1080p video */}
         <Pill
-          onClick={() => setQuality((q) => (q === "standard" ? "high" : "standard"))}
-          className={cn(quality === "high" && "border-flame/60 text-flame")}
+          onClick={() => hasHighQuality(model) && setQuality((q) => (q === "standard" ? "high" : "standard"))}
+          className={cn(quality === "high" && hasHighQuality(model) && "border-flame/60 text-flame", !hasHighQuality(model) && "cursor-default opacity-70")}
           aria-label="Quality"
-          title={mode === "image" ? "High = 2K / extra detail" : "1080p (720p standard)"}
+          aria-disabled={!hasHighQuality(model)}
+          title={!hasHighQuality(model) ? `${model.name} makes 720p only` : mode === "image" ? "High = 2K / extra detail" : "1080p (720p standard)"}
         >
           <Gem className="h-3.5 w-3.5" />
-          {mode === "image" ? (quality === "high" ? "High" : "Standard") : quality === "high" ? "1080p" : "720p"}
+          {mode === "image" ? (quality === "high" ? "High" : "Standard") : quality === "high" && hasHighQuality(model) ? "1080p" : "720p"}
         </Pill>
 
         {/* Count */}
@@ -750,15 +828,25 @@ export function PromptComposer({
               {model.name} has no API key
             </Link>
           )}
-          {photosIgnored && !needsPhoto && (
+          {photosIgnored && !needsPhoto && mode === "image" && (
             <button
               type="button"
-              onClick={() => pickModel(mode, mode === "image" ? defaultModelId(catalog, "image") : "omnihuman")}
+              onClick={() => pickModel(mode, defaultModelId(catalog, "image"))}
               className="text-xs font-semibold text-honey hover:underline"
               title="This model only reads your prompt"
             >
-              {model.name} ignores attached photos — {mode === "image" ? "use Nano Banana Pro" : "use OmniHuman"}
+              {model.name} ignores attached photos — use {findModel(catalog.models, "image", defaultModelId(catalog, "image")).name}
             </button>
+          )}
+          {photosIgnored && mode === "video" && (
+            <span className="text-xs text-muted-foreground" title="Video models make the clip from your prompt">
+              Video is made from your prompt; attached photos aren&apos;t used
+            </span>
+          )}
+          {blockedReason && !generate.isPending && (
+            <span className="max-w-[16rem] text-right text-xs font-semibold text-honey" role="status">
+              {blockedReason}
+            </span>
           )}
           {needsPhoto && (
             <button type="button" onClick={() => fileRef.current?.click()} className="text-xs font-semibold text-honey hover:underline">
